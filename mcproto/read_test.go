@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -54,6 +55,21 @@ func TestReadVarInt(t *testing.T) {
 			Input:    []byte{0x81, 0x04},
 			Expected: 0x0201,
 		},
+		{
+			Name:     "Negative one",
+			Input:    []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+			Expected: -1,
+		},
+		{
+			Name:     "Min int32",
+			Input:    []byte{0x80, 0x80, 0x80, 0x80, 0x08},
+			Expected: math.MinInt32,
+		},
+		{
+			Name:     "Max int32",
+			Input:    []byte{0xFF, 0xFF, 0xFF, 0xFF, 0x07},
+			Expected: math.MaxInt32,
+		},
 	}
 
 	for _, tt := range tests {
@@ -64,6 +80,12 @@ func TestReadVarInt(t *testing.T) {
 			assert.Equal(t, tt.Expected, result)
 		})
 	}
+}
+
+func TestReadFrameRejectsNegativeLength(t *testing.T) {
+	frame, err := ReadFrame(bytes.NewBuffer([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x0F}), nil)
+	require.Error(t, err)
+	assert.Nil(t, frame)
 }
 
 func TestHandshakeThenStatus(t *testing.T) {
