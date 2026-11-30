@@ -206,6 +206,9 @@ func ReadFrame(reader io.Reader, addr net.Addr) (*Frame, error) {
 		return nil, err
 	}
 
+	if frame.Length < 0 {
+		return nil, errors.Errorf("frame length %d is negative", frame.Length)
+	}
 	if frame.Length > MaxFrameLength {
 		return nil, errors.Errorf("frame length %d too large", frame.Length)
 	}
@@ -267,7 +270,8 @@ func ReadVarInt(reader io.Reader) (int, error) {
 		numRead++
 
 		if b[0]&0x80 == 0 {
-			return result, nil
+			// A VarInt is a two's complement int32, so -1 is 0xFFFFFFFF
+			return int(int32(result)), nil
 		}
 	}
 
