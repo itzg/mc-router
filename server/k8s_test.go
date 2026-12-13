@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 )
 
 type MockedRoutesHandler struct {
@@ -390,6 +391,90 @@ func TestK8s_externalName(t *testing.T) {
 				backend := routesHandler.GetBackendForServer(s.server)
 				assert.Equal(t, s.backend, backend, "update: given=%s", s.server)
 			}
+		})
+	}
+}
+
+func TestK8s_deleteHandlesTombstones(t *testing.T) {
+	const key = "default/mc"
+	newSvc := func(annotation string) *v1.Service {
+		return &v1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:   "default",
+				Name:        "mc",
+				Annotations: map[string]string{annotation: "a.com"},
+			},
+			Spec: v1.ServiceSpec{ClusterIP: "1.1.1.1"},
+		}
+	}
+	routed := newSvc(AnnotationExternalServerName)
+	defaultSvc := newSvc(AnnotationDefaultServer)
+
+	tests := []struct {
+		name      string
+		svc       *v1.Service
+		wrap      func(obj any) any
+		wantGone  bool
+		server    string
+		isDefault bool
+	}{
+		{name: "route direct", svc: routed, wrap: func(o any) any { return o }, wantGone: true, server: "a.com"},
+		{name: "route tombstone", svc: routed, wrap: func(o any) any { return cache.DeletedFinalStateUnknown{Key: key, Obj: o} }, wantGone: true, server: "a.com"},
+		{name: "default direct", svc: defaultSvc, wrap: func(o any) any { return o }, wantGone: true, server: "other.com", isDefault: true},
+		{name: "default tombstone", svc: defaultSvc, wrap: func(o any) any { return cache.DeletedFinalStateUnknown{Key: key, Obj: o} }, wantGone: true, server: "other.com", isDefault: true},
+		{name: "malformed tombstone is ignored", svc: routed, wrap: func(any) any { return cache.DeletedFinalStateUnknown{Key: key, Obj: "bogus"} }, server: "a.com"},
+		{name: "nil tombstone object is ignored", svc: routed, wrap: func(any) any { return cache.DeletedFinalStateUnknown{Key: key} }, server: "a.com"},
+		{name: "unexpected type is ignored", svc: routed, wrap: func(any) any { return 42 }, server: "a.com"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			routesHandler := setupRoutesHandlerMock()
+			watcher := &K8sWatcher{routesHandler: routesHandler}
+
+			watcher.handleAdd(test.svc)
+			require.Equal(t, "1.1.1.1:25565", routesHandler.GetBackendForServer(test.server))
+
+			assert.NotPanics(t, func() { watcher.handleDelete(test.wrap(test.svc)) })
+
+			if test.wantGone {
+				assert.Empty(t, routesHandler.GetBackendForServer(test.server))
+				if test.isDefault {
+					routesHandler.AssertCalled(t, "RemoveDefaultRoute")
+				}
+			} else {
+				assert.Equal(t, "1.1.1.1:25565", routesHandler.GetBackendForServer(test.server))
+			}
+		})
+	}
+}
+
+func TestK8s_deleteStatefulSetHandlesTombstones(t *testing.T) {
+	sts := statefulSetIn("team-a", "survival-a", "survival")
+	tests := []struct {
+		name       string
+		obj        any
+		wantMapped bool
+	}{
+		{name: "direct", obj: sts},
+		{name: "tombstone", obj: cache.DeletedFinalStateUnknown{Key: "team-a/survival-a", Obj: sts}},
+		{name: "malformed tombstone", obj: cache.DeletedFinalStateUnknown{Key: "team-a/survival-a", Obj: "bogus"}, wantMapped: true},
+		{name: "nil tombstone object", obj: cache.DeletedFinalStateUnknown{Key: "team-a/survival-a"}, wantMapped: true},
+		{name: "unexpected type", obj: 42, wantMapped: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			watcher := &K8sWatcher{
+				autoScaleUp: true,
+				mappings:    make(map[types.NamespacedName]string),
+			}
+			watcher.handleAddStatefulSet()(sts)
+			_, exists := watcher.statefulSetForService("team-a", "survival")
+			require.True(t, exists)
+
+			assert.NotPanics(t, func() { watcher.handleDeleteStatefulSet()(test.obj) })
+
+			_, exists = watcher.statefulSetForService("team-a", "survival")
+			assert.Equal(t, test.wantMapped, exists)
 		})
 	}
 }
