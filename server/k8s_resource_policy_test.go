@@ -51,7 +51,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 			_, _, target, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
 			require.NotNil(t, target)
 			if !tt.stsFirst {
-				assert.True(t, target.ScaleDownPolicy().pending)
+				assert.True(t, target.ScaleDownPolicy().pendingDiscovery)
 				assert.Empty(t, ds.timers)
 			}
 			if tt.active {
@@ -76,7 +76,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 			assert.Same(t, original, ds.timers[target.ScalingKey()])
 			assert.Equal(t, 3*time.Hour, alias.ScaleDownPolicy().resolve(time.Minute))
 			watcher.handleDeleteStatefulSet()(updated)
-			assert.True(t, target.ScaleDownPolicy().pending)
+			assert.True(t, target.ScaleDownPolicy().pendingDiscovery)
 			assert.Empty(t, ds.timers)
 		})
 	}
@@ -133,12 +133,12 @@ func TestKubernetesResourcePolicyReassociation(t *testing.T) {
 	_, _, second, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
 	require.NotNil(t, first)
 	require.NotNil(t, second)
-	assert.False(t, first.ScaleDownPolicy().pending)
-	assert.True(t, second.ScaleDownPolicy().pending)
+	assert.False(t, first.ScaleDownPolicy().pendingDiscovery)
+	assert.True(t, second.ScaleDownPolicy().pendingDiscovery)
 
 	updated := sts.DeepCopy()
 	updated.Spec.ServiceName = "second"
 	watcher.handleUpdateStatefulSet()(sts, updated)
-	assert.True(t, first.ScaleDownPolicy().pending)
+	assert.True(t, first.ScaleDownPolicy().pendingDiscovery)
 	assert.Equal(t, ScaleDownPolicy{delay: 2 * time.Hour}, second.ScaleDownPolicy())
 }

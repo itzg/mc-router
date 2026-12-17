@@ -48,11 +48,11 @@ func (i *ScalingIndicator) EndScaling() bool {
 }
 
 // ScaleDownPolicy is resource configuration, independent of its hostnames.
-// The zero value inherits the global delay. Pending means discovery has not yet
+// The zero value inherits the global delay. pendingDiscovery means discovery has not yet
 // resolved the scalable resource's metadata, so initial scheduling must wait.
 type ScaleDownPolicy struct {
-	delay   time.Duration
-	pending bool
+	delay            time.Duration
+	pendingDiscovery bool
 }
 
 func (p ScaleDownPolicy) resolve(fallback time.Duration) time.Duration {

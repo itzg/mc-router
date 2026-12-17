@@ -62,7 +62,7 @@ func (ds *downScalerImpl) Start(ctx context.Context, scalingTarget ScalingTarget
 	// lock so a concurrent discovery cancellation cannot be followed by a timer
 	// started from an earlier, already-resolved policy snapshot.
 	policy := scalingTarget.ScaleDownPolicy()
-	if policy.pending {
+	if policy.pendingDiscovery {
 		return
 	}
 	delay := policy.resolve(ds.delay)

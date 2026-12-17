@@ -190,7 +190,7 @@ func (r *routesImpl) SetDefaultRoute(backend string, scalingTarget ScalingTarget
 	}
 
 	// Trigger auto-scale down for default route on creation, same as CreateMapping.
-	if r.downScaler != nil && scalingTarget != nil && scalingTarget.ScaleDownPolicy().pending {
+	if r.downScaler != nil && scalingTarget != nil && scalingTarget.ScaleDownPolicy().pendingDiscovery {
 		r.downScaler.Cancel(scalingTarget)
 	} else if r.downScaler != nil && scalingTarget != nil && backend != "" {
 		r.downScaler.Start(r.ctx, scalingTarget, r)
@@ -471,9 +471,11 @@ func (r *routesImpl) CreateMapping(serverAddress string, backend string, scaling
 	defer r.Unlock()
 
 	serverAddress = strings.ToLower(serverAddress)
-	previousPolicyPending := false
+	// Capture the old state before sharedTarget updates the policy in place.
+	// Completing discovery can start the idle timer even if the backend was already routable.
+	previousPendingDiscovery := false
 	if previous, ok := r.mappings[serverAddress]; ok && previous.scalingTarget != nil {
-		previousPolicyPending = previous.scalingTarget.ScaleDownPolicy().pending
+		previousPendingDiscovery = previous.scalingTarget.ScaleDownPolicy().pendingDiscovery
 	}
 	scalingTarget = r.sharedTarget(scalingTarget)
 
@@ -499,9 +501,9 @@ func (r *routesImpl) CreateMapping(serverAddress string, backend string, scaling
 	// Trigger auto-scale down when a mapping first makes a scaling target routable to ensure servers
 	// are shut down if the router restarts. Re-registering an already-routable target must preserve
 	// its timer state since an active connection may have cancelled the timer in the meantime.
-	shouldStartDownTimer := scalingTarget != nil && (previousPolicyPending || !hasPrevious || previous.backend == "" || previous.scalingTarget == nil ||
+	shouldStartDownTimer := scalingTarget != nil && (previousPendingDiscovery || !hasPrevious || previous.backend == "" || previous.scalingTarget == nil ||
 		previous.scalingTarget.ScalingKey() != scalingTarget.ScalingKey())
-	if r.downScaler != nil && scalingTarget != nil && scalingTarget.ScaleDownPolicy().pending {
+	if r.downScaler != nil && scalingTarget != nil && scalingTarget.ScaleDownPolicy().pendingDiscovery {
 		r.downScaler.Cancel(scalingTarget)
 	} else if r.downScaler != nil && backend != "" && shouldStartDownTimer {
 		r.downScaler.Start(r.ctx, scalingTarget, r)
@@ -516,9 +518,11 @@ func (r *routesImpl) UpdateMapping(serverAddress string, backend string, scaling
 	defer r.Unlock()
 
 	serverAddress = strings.ToLower(serverAddress)
-	previousPolicyPending := false
+	// Capture the old state before sharedTarget updates the policy in place.
+	// Completing discovery can start the idle timer even if the backend was already routable.
+	previousPendingDiscovery := false
 	if previous, ok := r.mappings[serverAddress]; ok && previous.scalingTarget != nil {
-		previousPolicyPending = previous.scalingTarget.ScaleDownPolicy().pending
+		previousPendingDiscovery = previous.scalingTarget.ScaleDownPolicy().pendingDiscovery
 	}
 	scalingTarget = r.sharedTarget(scalingTarget)
 
@@ -544,10 +548,10 @@ func (r *routesImpl) UpdateMapping(serverAddress string, backend string, scaling
 
 	if r.downScaler != nil && scalingTarget != nil {
 		// Cancel the timer when the backend disappears (container stopped externally).
-		if backend == "" || scalingTarget.ScaleDownPolicy().pending {
+		if backend == "" || scalingTarget.ScaleDownPolicy().pendingDiscovery {
 			r.downScaler.Cancel(scalingTarget)
 			// start timer on a backend transition from down/waking to ready
-		} else if hasPrevious && (prev.backend == "" || previousPolicyPending) && !scalingTarget.IsScaling() {
+		} else if hasPrevious && (prev.backend == "" || previousPendingDiscovery) && !scalingTarget.IsScaling() {
 			r.downScaler.Start(r.ctx, scalingTarget, r)
 		}
 	}

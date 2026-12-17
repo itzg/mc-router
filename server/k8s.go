@@ -232,11 +232,11 @@ func (w *K8sWatcher) scaleDownPolicyForService(service *core.Service) ScaleDownP
 	defer w.RUnlock()
 	name, exists := w.svcToSts[types.NamespacedName{Namespace: service.Namespace, Name: service.Name}]
 	if !exists {
-		return ScaleDownPolicy{pending: true}
+		return ScaleDownPolicy{pendingDiscovery: true}
 	}
 	policy, exists := w.statefulSetPolicies[types.NamespacedName{Namespace: service.Namespace, Name: name}]
 	if !exists {
-		return ScaleDownPolicy{pending: true}
+		return ScaleDownPolicy{pendingDiscovery: true}
 	}
 	return policy
 }
