@@ -13,13 +13,13 @@ import (
 func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 	tests := []struct {
 		name     string
-		setFirst bool
+		stsFirst bool
 		active   bool
 		proxy    bool
 	}{
 		{name: "service first"},
 		{name: "proxy routing endpoint", proxy: true},
-		{name: "statefulset first", setFirst: true},
+		{name: "statefulset first", stsFirst: true},
 		{name: "active during discovery", active: true},
 	}
 	for _, tt := range tests {
@@ -28,6 +28,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 			t.Cleanup(ds.Reset)
 			routes := NewRoutes(t.Context()).WithDownScaler(ds)
 			watcher := &K8sWatcher{routesHandler: routes, autoScaleDown: true}
+			watcher.initDiscoveryMaps()
 			service := &core.Service{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "minecraft",
@@ -41,23 +42,23 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 			if tt.proxy {
 				service.Annotations[AnnotationProxyServerName] = "proxy:25565"
 			}
-			set := statefulSetIn("games", "different-set-name", "minecraft")
-			set.Annotations = map[string]string{AnnotationAutoScaleDownAfter: "2h"}
-			if tt.setFirst {
-				watcher.handleAddStatefulSet()(set)
+			sts := statefulSetIn("games", "different-set-name", "minecraft")
+			sts.Annotations = map[string]string{AnnotationAutoScaleDownAfter: "2h"}
+			if tt.stsFirst {
+				watcher.handleAddStatefulSet()(sts)
 			}
 			watcher.handleAdd(service)
 			_, _, target, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
 			require.NotNil(t, target)
-			if !tt.setFirst {
+			if !tt.stsFirst {
 				assert.True(t, target.ScaleDownPolicy().pending)
 				assert.Empty(t, ds.timers)
 			}
 			if tt.active {
 				ds.ConnectionOpened(target)
 			}
-			if !tt.setFirst {
-				watcher.handleAddStatefulSet()(set)
+			if !tt.stsFirst {
+				watcher.handleAddStatefulSet()(sts)
 			}
 			_, _, alias, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
 			require.Same(t, target, alias)
@@ -69,9 +70,9 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 				require.NotNil(t, original)
 			}
 
-			updated := set.DeepCopy()
+			updated := sts.DeepCopy()
 			updated.Annotations[AnnotationAutoScaleDownAfter] = "3h"
-			watcher.handleUpdateStatefulSet()(set, updated)
+			watcher.handleUpdateStatefulSet()(sts, updated)
 			assert.Same(t, original, ds.timers[target.ScalingKey()])
 			assert.Equal(t, 3*time.Hour, alias.ScaleDownPolicy().resolve(time.Minute))
 			watcher.handleDeleteStatefulSet()(updated)
@@ -84,6 +85,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 func TestKubernetesResourcePolicyStatusUpdate(t *testing.T) {
 	handler := setupRoutesHandlerMock()
 	watcher := &K8sWatcher{routesHandler: handler, autoScaleDown: true}
+	watcher.initDiscoveryMaps()
 	service := &core.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "minecraft",
@@ -94,24 +96,25 @@ func TestKubernetesResourcePolicyStatusUpdate(t *testing.T) {
 		Spec: core.ServiceSpec{ClusterIP: "10.0.0.1"},
 	}
 	watcher.handleAdd(service)
-	set := statefulSetIn("games", "server", "minecraft")
-	watcher.handleAddStatefulSet()(set)
+	sts := statefulSetIn("games", "server", "minecraft")
+	watcher.handleAddStatefulSet()(sts)
 	callsBeforeStatus := len(handler.Calls)
-	updated := set.DeepCopy()
+	updated := sts.DeepCopy()
 	updated.Status.ReadyReplicas = 1
-	watcher.handleUpdateStatefulSet()(set, updated)
+	watcher.handleUpdateStatefulSet()(sts, updated)
 	assert.Len(t, handler.Calls, callsBeforeStatus, "status-only events must not republish routes")
 
 	// Empty is invalid metadata, distinct from an omitted annotation. It must be
 	// processed even though both resolve to the global fallback.
 	updated.Annotations = map[string]string{AnnotationAutoScaleDownAfter: ""}
-	watcher.handleUpdateStatefulSet()(set, updated)
+	watcher.handleUpdateStatefulSet()(sts, updated)
 	assert.Greater(t, len(handler.Calls), callsBeforeStatus)
 }
 
 func TestKubernetesResourcePolicyReassociation(t *testing.T) {
 	routes := NewRoutes(t.Context())
 	watcher := &K8sWatcher{routesHandler: routes, autoScaleDown: true}
+	watcher.initDiscoveryMaps()
 	for _, name := range []string{"first", "second"} {
 		watcher.handleAdd(&core.Service{
 			ObjectMeta: metav1.ObjectMeta{
@@ -123,9 +126,9 @@ func TestKubernetesResourcePolicyReassociation(t *testing.T) {
 			Spec: core.ServiceSpec{ClusterIP: "10.0.0.1"},
 		})
 	}
-	set := statefulSetIn("games", "server", "first")
-	set.Annotations = map[string]string{AnnotationAutoScaleDownAfter: "2h"}
-	watcher.handleAddStatefulSet()(set)
+	sts := statefulSetIn("games", "server", "first")
+	sts.Annotations = map[string]string{AnnotationAutoScaleDownAfter: "2h"}
+	watcher.handleAddStatefulSet()(sts)
 	_, _, first, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
 	_, _, second, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
 	require.NotNil(t, first)
@@ -133,9 +136,9 @@ func TestKubernetesResourcePolicyReassociation(t *testing.T) {
 	assert.False(t, first.ScaleDownPolicy().pending)
 	assert.True(t, second.ScaleDownPolicy().pending)
 
-	updated := set.DeepCopy()
+	updated := sts.DeepCopy()
 	updated.Spec.ServiceName = "second"
-	watcher.handleUpdateStatefulSet()(set, updated)
+	watcher.handleUpdateStatefulSet()(sts, updated)
 	assert.True(t, first.ScaleDownPolicy().pending)
 	assert.Equal(t, ScaleDownPolicy{delay: 2 * time.Hour}, second.ScaleDownPolicy())
 }

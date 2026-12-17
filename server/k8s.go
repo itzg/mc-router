@@ -45,9 +45,8 @@ type K8sWatcher struct {
 	autoScaleUp   bool
 	autoScaleDown bool
 	namespace     string
-	// The key in mappings is the namespace and name of a Service, and the value the name of the
-	// StatefulSet in that namespace that the Service governs
-	mappings map[types.NamespacedName]string
+	// svcToSts maps a namespaced Service to its StatefulSet name in the same namespace.
+	svcToSts map[types.NamespacedName]string
 	// Policy is keyed by the StatefulSet being scaled, not its Service/hostname.
 	statefulSetPolicies map[types.NamespacedName]ScaleDownPolicy
 	services            map[types.NamespacedName]*core.Service
@@ -94,6 +93,12 @@ func (w *K8sWatcher) String() string {
 	return "k8s"
 }
 
+func (w *K8sWatcher) initDiscoveryMaps() {
+	w.svcToSts = make(map[types.NamespacedName]string)
+	w.statefulSetPolicies = make(map[types.NamespacedName]ScaleDownPolicy)
+	w.services = make(map[types.NamespacedName]*core.Service)
+}
+
 func (w *K8sWatcher) Start(ctx context.Context, handler RoutesHandler) error {
 	w.routesHandler = handler
 	clientset, err := kubernetes.NewForConfig(w.config)
@@ -102,9 +107,7 @@ func (w *K8sWatcher) Start(ctx context.Context, handler RoutesHandler) error {
 	}
 	w.clientset = clientset
 
-	w.mappings = make(map[types.NamespacedName]string)
-	w.statefulSetPolicies = make(map[types.NamespacedName]ScaleDownPolicy)
-	w.services = make(map[types.NamespacedName]*core.Service)
+	w.initDiscoveryMaps()
 
 	_, serviceController := cache.NewInformerWithOptions(cache.InformerOptions{
 		ListerWatcher: cache.NewListWatchFromClient(
@@ -210,22 +213,16 @@ func (w *K8sWatcher) updateStatefulSetPolicy(previous, statefulSet *apps.Statefu
 	}
 	w.Lock()
 	defer w.Unlock()
-	if w.mappings == nil {
-		w.mappings = make(map[types.NamespacedName]string)
-	}
-	if w.statefulSetPolicies == nil {
-		w.statefulSetPolicies = make(map[types.NamespacedName]ScaleDownPolicy)
-	}
 	// Keep association replacement atomic for concurrent scaling callbacks.
 	if previous != nil {
 		key := serviceKeyOf(previous)
-		if w.mappings[key] == previous.Name {
-			delete(w.mappings, key)
+		if w.svcToSts[key] == previous.Name {
+			delete(w.svcToSts, key)
 		}
 		delete(w.statefulSetPolicies, types.NamespacedName{Namespace: previous.Namespace, Name: previous.Name})
 	}
 	if statefulSet != nil {
-		w.mappings[serviceKeyOf(statefulSet)] = statefulSet.Name
+		w.svcToSts[serviceKeyOf(statefulSet)] = statefulSet.Name
 		w.statefulSetPolicies[types.NamespacedName{Namespace: statefulSet.Namespace, Name: statefulSet.Name}] = policy
 	}
 }
@@ -233,7 +230,7 @@ func (w *K8sWatcher) updateStatefulSetPolicy(previous, statefulSet *apps.Statefu
 func (w *K8sWatcher) scaleDownPolicyForService(service *core.Service) ScaleDownPolicy {
 	w.RLock()
 	defer w.RUnlock()
-	name, exists := w.mappings[types.NamespacedName{Namespace: service.Namespace, Name: service.Name}]
+	name, exists := w.svcToSts[types.NamespacedName{Namespace: service.Namespace, Name: service.Name}]
 	if !exists {
 		return ScaleDownPolicy{pending: true}
 	}
@@ -261,7 +258,7 @@ func serviceKeyOf(sts *apps.StatefulSet) types.NamespacedName {
 func (w *K8sWatcher) statefulSetForService(namespace string, serviceName string) (string, bool) {
 	w.RLock()
 	defer w.RUnlock()
-	statefulSetName, exists := w.mappings[types.NamespacedName{Namespace: namespace, Name: serviceName}]
+	statefulSetName, exists := w.svcToSts[types.NamespacedName{Namespace: namespace, Name: serviceName}]
 	return statefulSetName, exists
 }
 
@@ -293,9 +290,6 @@ func (w *K8sWatcher) handleDeleteStatefulSet() func(obj any) {
 // refresh route bindings without waiting for a Service change.
 func (w *K8sWatcher) rememberService(obj any) {
 	if service, ok := obj.(*core.Service); ok {
-		if w.services == nil {
-			w.services = make(map[types.NamespacedName]*core.Service)
-		}
 		w.services[types.NamespacedName{Namespace: service.Namespace, Name: service.Name}] = service.DeepCopy()
 	}
 }

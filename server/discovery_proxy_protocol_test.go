@@ -252,6 +252,7 @@ func TestKubernetesDiscoveryProxyProtocol(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			routes := NewRoutes(t.Context())
 			watcher := &K8sWatcher{routesHandler: routes}
+			watcher.initDiscoveryMaps()
 			var previous *core.Service
 
 			for _, step := range []struct {

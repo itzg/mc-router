@@ -17,7 +17,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -206,6 +205,7 @@ func TestK8sWatcherImpl_handleAddThenUpdate(t *testing.T) {
 			watcher := &K8sWatcher{
 				routesHandler: routesHandler,
 			}
+			watcher.initDiscoveryMaps()
 			initialSvc := v1.Service{}
 			err := json.Unmarshal([]byte(test.initial.svc), &initialSvc)
 			require.NoError(t, err)
@@ -280,6 +280,7 @@ func TestK8sWatcherImpl_handleAddThenDelete(t *testing.T) {
 			watcher := &K8sWatcher{
 				routesHandler: routesHandler,
 			}
+			watcher.initDiscoveryMaps()
 			initialSvc := v1.Service{}
 			err := json.Unmarshal([]byte(test.initial.svc), &initialSvc)
 			require.NoError(t, err)
@@ -371,6 +372,7 @@ func TestK8s_externalName(t *testing.T) {
 			watcher := &K8sWatcher{
 				routesHandler: routesHandler,
 			}
+			watcher.initDiscoveryMaps()
 			initialSvc := v1.Service{}
 			err := json.Unmarshal([]byte(test.initial.svc), &initialSvc)
 			require.NoError(t, err)
@@ -432,6 +434,7 @@ func TestK8s_proxyServerName(t *testing.T) {
 			watcher := &K8sWatcher{
 				routesHandler: routesHandler,
 			}
+			watcher.initDiscoveryMaps()
 			svc := v1.Service{}
 			err := json.Unmarshal([]byte(test.svc), &svc)
 			require.NoError(t, err)
@@ -450,6 +453,7 @@ func TestK8s_proxyServerNameScaleEndpoint(t *testing.T) {
 	watcher := &K8sWatcher{
 		routesHandler: routesHandler,
 	}
+	watcher.initDiscoveryMaps()
 
 	svc := v1.Service{}
 	err := json.Unmarshal([]byte(`{"metadata": {"name": "mc-example", "namespace": "default", "annotations": {"mc-router.itzg.me/externalServerName": "mc.example.com", "mc-router.itzg.me/proxyServerName": "velocity:25577"}}, "spec":{"clusterIP": "10.0.0.5"}}`), &svc)
@@ -479,6 +483,7 @@ func TestK8s_proxyServerNameUpdate(t *testing.T) {
 	watcher := &K8sWatcher{
 		routesHandler: routesHandler,
 	}
+	watcher.initDiscoveryMaps()
 
 	// Start with proxy
 	initialSvc := v1.Service{}
@@ -504,6 +509,7 @@ func TestK8s_autoScaleWithoutProxy(t *testing.T) {
 		autoScaleDown: true,
 		routesHandler: routesHandler,
 	}
+	watcher.initDiscoveryMaps()
 
 	// Service WITHOUT proxyServerName but WITH autoScaleUp/Down annotations
 	svc := v1.Service{}
@@ -588,6 +594,7 @@ func TestK8s_motdAnnotations(t *testing.T) {
 		autoScaleUp:   true,
 		routesHandler: routesHandler,
 	}
+	watcher.initDiscoveryMaps()
 
 	svc := v1.Service{}
 	err := json.Unmarshal([]byte(`{"metadata": {"name": "mc-example", "namespace": "default", "annotations": {"mc-router.itzg.me/externalServerName": "mc.example.com", "mc-router.itzg.me/autoScaleUp": "true", "mc-router.itzg.me/autoScaleAsleepMOTD": "Server is sleeping", "mc-router.itzg.me/autoScaleLoadingMOTD": "Server is starting"}}, "spec":{"clusterIP": "10.0.0.5"}}`), &svc)
@@ -614,8 +621,8 @@ func statefulSetIn(namespace string, name string, serviceName string) *apps.Stat
 func TestK8s_statefulSetMappingIsNamespaced(t *testing.T) {
 	watcher := &K8sWatcher{
 		autoScaleUp: true,
-		mappings:    make(map[types.NamespacedName]string),
 	}
+	watcher.initDiscoveryMaps()
 
 	watcher.handleAddStatefulSet()(statefulSetIn("team-a", "survival-a", "survival"))
 	watcher.handleAddStatefulSet()(statefulSetIn("team-b", "survival-b", "survival"))
@@ -667,9 +674,9 @@ func TestK8s_scaleUpTargetsStatefulSetInServiceNamespace(t *testing.T) {
 
 	watcher := &K8sWatcher{
 		autoScaleUp: true,
-		mappings:    make(map[types.NamespacedName]string),
 		clientset:   clientset,
 	}
+	watcher.initDiscoveryMaps()
 	watcher.handleAddStatefulSet()(statefulSetIn("team-a", "survival-a", "survival"))
 	// Registered later, so it would win in a mapping keyed by the Service name alone
 	watcher.handleAddStatefulSet()(statefulSetIn("team-b", "survival-b", "survival"))

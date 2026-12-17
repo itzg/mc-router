@@ -262,6 +262,7 @@ func TestKubernetesDiscoveryScaleDownDelay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			routes := NewRoutes(t.Context())
 			watcher := &K8sWatcher{routesHandler: routes, autoScaleDown: true}
+			watcher.initDiscoveryMaps()
 			var previous *apps.StatefulSet
 
 			steps := setupScaleDownDelaySteps()
