@@ -473,7 +473,7 @@ Behavior:
 Refer to [this example compose file](docs/sd-docker.docker-compose.yml) to see how to
 configure two different Minecraft servers and a `mc-router` instance for use with Docker service discovery.
 
-The idle delay belongs to the scaling target, so all hostnames for the same container or service share one timer. The delay is configured on the scalable resource, so aliases do not supply competing timeout values. An omitted override inherits the global delay. Changing a delay does not move a pending timer's deadline; the new delay applies the next time a timer is started. Player connections continue to cancel the timer, and status requests only reset it when `-auto-scale-status-resets-down-timer` is enabled.
+The idle delay belongs to the scaling target, such as a Docker container, a replicated Swarm service, or a Kubernetes StatefulSet. All hostnames for the same target share one timer. The delay is configured on the scalable resource, so aliases do not supply competing timeout values. An omitted override inherits the global delay. Changing a delay does not move a pending timer's deadline; the new delay applies the next time a timer is started. Player connections continue to cancel the timer, and status requests only reset it when `-auto-scale-status-resets-down-timer` is enabled.
 
 #### Example Docker Swarm deployment
 
