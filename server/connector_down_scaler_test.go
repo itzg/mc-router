@@ -186,14 +186,9 @@ func (f *connectorIdleTest) assertAwake(duration time.Duration) {
 
 func (f *connectorIdleTest) assertSleepsWithin(timeout time.Duration) connectorSleepEvent {
 	f.t.Helper()
-	select {
-	case event := <-f.slept:
-		require.Zero(f.t, event.active, "shutdown must not run with active players")
-		return event
-	case <-time.After(timeout):
-		f.t.Fatal("idle server did not scale down")
-		return connectorSleepEvent{}
-	}
+	event := receiveWithin(f.t, f.slept, timeout, "idle server did not scale down")
+	require.Zero(f.t, event.active, "shutdown must not run with active players")
+	return event
 }
 
 func (f *connectorIdleTest) assertSleepsAfter(since time.Time, delay time.Duration) {
@@ -278,13 +273,8 @@ func testStatusRequestDownScalerTimer(t *testing.T, resetTimerOnStatus bool) {
 	}))
 	require.NoError(t, writeTestPacket(clientConnection, mcproto.PacketIdStatusRequest, nil))
 
-	var acceptedBackendConnection net.Conn
-	select {
-	case acceptedBackendConnection = <-backendConnection:
-		t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not connect to test backend")
-	}
+	acceptedBackendConnection := receiveWithin(t, backendConnection, 2*time.Second, "router did not connect to test backend")
+	t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
 
 	// Verify the router forwards the handshake and status request, then relay a response.
 	backendReader := bufio.NewReader(acceptedBackendConnection)
@@ -321,17 +311,9 @@ func testStatusRequestDownScalerTimer(t *testing.T, resetTimerOnStatus bool) {
 		}
 
 		// Once the reset delay has elapsed, the sleeper should run.
-		select {
-		case <-scaleDownCalled:
-		case <-time.After(scaleDownDelay):
-			t.Fatal("scale-down did not run after the configured status timer reset expired")
-		}
+		receiveWithin(t, scaleDownCalled, scaleDownDelay, "scale-down did not run after the configured status timer reset expired")
 	} else {
 		// Without the option, the sleeper must run by the original deadline.
-		select {
-		case <-scaleDownCalled:
-		case <-time.After(time.Until(timerStartedAt.Add(scaleDownDelay + scaleDownDelay/4))):
-			t.Fatal("status request postponed scale-down beyond the original timer")
-		}
+		receiveWithin(t, scaleDownCalled, time.Until(timerStartedAt.Add(scaleDownDelay+scaleDownDelay/4)), "status request postponed scale-down beyond the original timer")
 	}
 }

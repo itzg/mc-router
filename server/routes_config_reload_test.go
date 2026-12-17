@@ -99,13 +99,8 @@ func testRouteConfigReloadDoesNotScaleDownActiveConnection(t *testing.T, overrid
 		_ = mcproto.WriteString(w, "RouteReloadTest")
 	}))
 
-	var acceptedBackendConnection net.Conn
-	select {
-	case acceptedBackendConnection = <-backendConnection:
-		t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not connect to test backend")
-	}
+	acceptedBackendConnection := receiveWithin(t, backendConnection, 2*time.Second, "router did not connect to test backend")
+	t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
 
 	require.Eventually(t, func() bool {
 		return connector.scaleActiveConnections.GetCount(target.ScalingKey()) == 1

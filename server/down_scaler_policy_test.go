@@ -82,11 +82,7 @@ func TestScaleDownOverrideScheduling(t *testing.T) {
 				routes.CreateMapping("host", "", target, options)
 				ds.Start(t.Context(), target, routes)
 			}
-			select {
-			case <-slept:
-			case <-time.After(2 * time.Second):
-				t.Fatal("override was not used by scheduler")
-			}
+			receiveWithin(t, slept, 2*time.Second, "override was not used by scheduler")
 		})
 	}
 }

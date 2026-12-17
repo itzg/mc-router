@@ -10,6 +10,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func receiveWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration, message string) T {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case value := <-ch:
+		return value
+	case <-timer.C:
+		t.Fatal(message)
+		var zero T
+		return zero
+	}
+}
+
 func TestReadyServerWithoutPlayersStillScalesDown(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -40,11 +55,7 @@ func TestReadyServerWithoutPlayersStillScalesDown(t *testing.T) {
 				routes.UpdateMapping("host", "backend:25565", target, options)
 			}
 
-			select {
-			case <-slept:
-			case <-time.After(time.Second):
-				t.Fatal("ready server with no players must still scale down")
-			}
+			receiveWithin(t, slept, time.Second, "ready server with no players must still scale down")
 		})
 	}
 }
@@ -118,11 +129,7 @@ func TestCancelledScaleDownCallbackCannotReplaceNewTimer(t *testing.T) {
 
 	// Pause an expired callback before it can check whether cancellation invalidated it.
 	ds.Start(t.Context(), target, blocked)
-	select {
-	case <-blocked.resolving:
-	case <-time.After(time.Second):
-		t.Fatal("timer callback did not start")
-	}
+	receiveWithin(t, blocked.resolving, time.Second, "timer callback did not start")
 	ds.ConnectionOpened(target) // Timer.Stop can no longer prevent this callback.
 
 	ds.ConnectionClosed(target)

@@ -53,6 +53,7 @@ func (f *connectorIdleTest) readyDuringWakeOptions(host string, readyDuringWake 
 	options = RouteOptions{
 		Waker: func(context.Context) (string, error) {
 			if readyDuringWake {
+				// Simulate the provider reporting readiness before the waker returns.
 				f.routes.UpdateMapping(host, f.backend.Addr().String(), f.target, options)
 			}
 			return f.backend.Addr().String(), nil

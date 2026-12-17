@@ -127,11 +127,7 @@ func TestConnectorWakeKick(t *testing.T) {
 
 	// Nobody returns after the wake, so the scale-down timer must still be armed
 	close(releaseWaker)
-	select {
-	case <-scaleDownCalled:
-	case <-time.After(scaleDownDelay * 10):
-		t.Fatal("server woken in the background was never scheduled to scale down")
-	}
+	receiveWithin(t, scaleDownCalled, scaleDownDelay*10, "server woken in the background was never scheduled to scale down")
 	assert.False(t, c.isWakeInProgress("mc.example.com"))
 }
 
@@ -162,11 +158,7 @@ func TestConnectorWakeKickDisabledHoldsLogin(t *testing.T) {
 	require.NoError(t, writeTestPacket(conn, mcproto.PacketIdLogin, func(w io.Writer) {
 		_ = mcproto.WriteString(w, "player1")
 	}))
-	select {
-	case <-wakerCalled:
-	case <-time.After(time.Second):
-		t.Fatal("login did not wake the backend")
-	}
+	receiveWithin(t, wakerCalled, time.Second, "login did not wake the backend")
 
 	// Without a kick message the login is held: nothing is written to the client
 	_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
@@ -267,11 +259,7 @@ func TestConnectorWakeKickStaticBackendAwake(t *testing.T) {
 	require.NoError(t, writeTestPacket(conn, mcproto.PacketIdLogin, func(w io.Writer) {
 		_ = mcproto.WriteString(w, "player1")
 	}))
-	select {
-	case <-handshakes:
-	case <-time.After(2 * time.Second):
-		t.Fatal("login was not relayed to the reachable backend")
-	}
+	receiveWithin(t, handshakes, 2*time.Second, "login was not relayed to the reachable backend")
 	_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	_, err = mcproto.ReadFrame(bufio.NewReader(conn), conn.RemoteAddr())
 	var netErr net.Error
@@ -299,11 +287,7 @@ func TestConnectorBackgroundWakeIdleOverride(t *testing.T) {
 
 			// The kicked player leaves while the first wake remains blocked.
 			require.Equal(t, wakeKickMessage, loginAndReadDisconnect(t, f.frontend, host))
-			select {
-			case <-wakeStarted:
-			case <-time.After(2 * time.Second):
-				t.Fatal("kicked login did not start a background wake")
-			}
+			receiveWithin(t, wakeStarted, 2*time.Second, "kicked login did not start a background wake")
 			require.True(t, f.connector.isWakeInProgress(host))
 			require.Zero(t, f.connector.scaleActiveConnections.GetCount(f.target.ScalingKey()))
 			require.False(t, f.timerPending(), "sleeping route must not schedule before wake completes")
