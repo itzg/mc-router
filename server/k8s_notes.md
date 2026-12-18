@@ -12,7 +12,7 @@ flowchart TD
   subgraph Watcher["K8sWatcher"]
     SI["Service informer<br/>handleAdd / handleUpdate / handleDelete"]
     TI["StatefulSet informer<br/>(only if autoScaleUp or autoScaleDown)"]
-    MAP[("w.mappings<br/>serviceName → statefulSetName")]
+    MAP[("w.svcToSts<br/>namespace/serviceName → statefulSetName")]
     BD["buildDetails(service)"]
   end
 

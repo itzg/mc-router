@@ -12,12 +12,41 @@ import (
 )
 
 func TestRouteConfigReloadDoesNotScaleDownActiveConnection(t *testing.T) {
+	tests := []struct {
+		name     string
+		override bool
+	}{
+		{
+			name: "inherited",
+		},
+		{
+			name:     "override",
+			override: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testRouteConfigReloadDoesNotScaleDownActiveConnection(t, tt.override)
+		})
+	}
+}
+
+func testRouteConfigReloadDoesNotScaleDownActiveConnection(t *testing.T, override bool) {
 	const scaleDownDelay = 500 * time.Millisecond
 	const serverAddress = "mc.example.com"
 
-	downScaler := NewDownScaler(true, scaleDownDelay)
+	globalDelay := scaleDownDelay
+	var downAfter *time.Duration
+	if override {
+		globalDelay = time.Hour
+		downAfter = new(scaleDownDelay)
+	}
+	downScaler := NewDownScaler(true, globalDelay)
 	routes := NewRoutes(t.Context()).WithDownScaler(downScaler)
 	target := TestingScalingTarget("reload-test-backend")
+	if downAfter != nil {
+		target.SetScaleDownPolicy(ScaleDownPolicy{delay: *downAfter})
+	}
 	var connector *Connector
 	scaleDownCalled := make(chan int, 1)
 	sleeper := func(context.Context) error {
@@ -70,13 +99,8 @@ func TestRouteConfigReloadDoesNotScaleDownActiveConnection(t *testing.T) {
 		_ = mcproto.WriteString(w, "RouteReloadTest")
 	}))
 
-	var acceptedBackendConnection net.Conn
-	select {
-	case acceptedBackendConnection = <-backendConnection:
-		t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not connect to test backend")
-	}
+	acceptedBackendConnection := receiveWithin(t, backendConnection, 2*time.Second, "router did not connect to test backend")
+	t.Cleanup(func() { _ = acceptedBackendConnection.Close() })
 
 	require.Eventually(t, func() bool {
 		return connector.scaleActiveConnections.GetCount(target.ScalingKey()) == 1
