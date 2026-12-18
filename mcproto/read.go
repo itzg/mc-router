@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -219,30 +218,8 @@ func ReadFrame(reader io.Reader, addr net.Addr) (*Frame, error) {
 		Trace("Read frame length")
 
 	frame.Payload = make([]byte, frame.Length)
-	total := 0
-	for total < frame.Length {
-		readIntoThis := frame.Payload[total:]
-		n, err := reader.Read(readIntoThis)
-		if err != nil {
-			if err != io.EOF {
-				return nil, err
-			}
-		}
-		total += n
-		logrus.
-			WithField("client", addr).
-			WithField("total", total).
-			WithField("length", frame.Length).
-			Trace("Reading frame content")
-
-		if n == 0 {
-			logrus.
-				WithField("client", addr).
-				WithField("frame", frame).
-				Debug("No progress on frame reading")
-
-			time.Sleep(100 * time.Millisecond)
-		}
+	if _, err := io.ReadFull(reader, frame.Payload); err != nil {
+		return nil, err
 	}
 
 	logrus.

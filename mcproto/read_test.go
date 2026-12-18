@@ -88,6 +88,15 @@ func TestReadFrameRejectsNegativeLength(t *testing.T) {
 	assert.Nil(t, frame)
 }
 
+// A client that disconnects part-way through a frame must produce an error
+// rather than leaving ReadFrame waiting for bytes that will never arrive.
+func TestReadFrameTruncatedPayload(t *testing.T) {
+	// Frame length 5, but only 2 payload bytes before EOF.
+	frame, err := ReadFrame(bytes.NewBuffer([]byte{0x05, 0x00, 0x01}), nil)
+	require.Error(t, err)
+	assert.Nil(t, frame)
+}
+
 func TestHandshakeThenStatus(t *testing.T) {
 	content, err := ReadHexDumpFile("handshake-status.hex")
 	require.NoError(t, err)
