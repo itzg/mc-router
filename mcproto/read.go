@@ -49,7 +49,8 @@ func ReadPacket(reader *bufio.Reader, addr net.Addr, state State) (*Packet, erro
 		return nil, err
 	}
 
-	// Packet length is frame length (bytes for packetID and data) plus bytes used to store the frame length data
+	// Packet length is the frame length (packet ID and data) plus the
+	// bytes the VarInt length prefix occupied on the wire
 	packet := &Packet{Length: frame.Length + frame.LengthPrefixBytes}
 
 	remainder := bytes.NewBuffer(frame.Payload)
