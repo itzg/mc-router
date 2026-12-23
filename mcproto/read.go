@@ -50,7 +50,7 @@ func ReadPacket(reader *bufio.Reader, addr net.Addr, state State) (*Packet, erro
 	}
 
 	// Packet length is frame length (bytes for packetID and data) plus bytes used to store the frame length data
-	packet := &Packet{Length: frame.Length + PacketLengthFieldBytes}
+	packet := &Packet{Length: frame.Length + frame.LengthPrefixBytes}
 
 	remainder := bytes.NewBuffer(frame.Payload)
 
@@ -200,10 +200,15 @@ func ReadFrame(reader io.Reader, addr net.Addr) (*Frame, error) {
 	var err error
 	frame := &Frame{}
 
-	frame.Length, err = ReadVarInt(reader)
+	// Count the bytes the length prefix actually occupies on the wire:
+	// it is a VarInt, so frames of 128 bytes or more (or a non-canonical
+	// encoding) use more than one byte.
+	prefix := &countingReader{reader: reader}
+	frame.Length, err = ReadVarInt(prefix)
 	if err != nil {
 		return nil, err
 	}
+	frame.LengthPrefixBytes = prefix.count
 
 	if frame.Length < 0 {
 		return nil, errors.Errorf("frame length %d is negative", frame.Length)
@@ -357,4 +362,15 @@ func ReadUuid(reader io.Reader) (uuid.UUID, error) {
 		return uuid.UUID{}, err
 	}
 	return uuid.FromBytes(uuidBytes)
+}
+
+type countingReader struct {
+	reader io.Reader
+	count  int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	c.count += n
+	return n, err
 }
