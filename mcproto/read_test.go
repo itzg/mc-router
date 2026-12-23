@@ -253,3 +253,44 @@ func TestReadVarIntRejectsOverlongEncoding(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "too big")
 }
+
+// Packet.Length is used to skip the handshake frame in the buffered
+// pre-read content, so it must count every byte read from the wire,
+// including a multi-byte VarInt frame-length prefix.
+func TestReadPacketLengthCountsLengthPrefixBytes(t *testing.T) {
+	buildHandshake := func(address string) []byte {
+		var payload bytes.Buffer
+		_ = WriteVarInt(&payload, PacketIdHandshake)
+		_ = WriteVarInt(&payload, int32(ProtocolVersion1_21_5))
+		_ = WriteString(&payload, address)
+		payload.Write([]byte{0x63, 0xDD}) // port 25565
+		_ = WriteVarInt(&payload, int32(StateStatus))
+
+		var framed bytes.Buffer
+		_ = WriteVarInt(&framed, int32(payload.Len()))
+		framed.Write(payload.Bytes())
+		return framed.Bytes()
+	}
+
+	t.Run("frame length needs two VarInt bytes", func(t *testing.T) {
+		// A long server address pushes the frame length past 127.
+		content := buildHandshake(strings.Repeat("a", 150) + ".example.com")
+		require.GreaterOrEqual(t, len(content), 128)
+
+		packet, err := ReadPacket(bufio.NewReader(bytes.NewReader(content)), nil, StateHandshaking)
+		require.NoError(t, err)
+		assert.Equal(t, len(content), packet.Length)
+	})
+
+	t.Run("non-canonical length encoding", func(t *testing.T) {
+		content := buildHandshake("localhost")
+		// Re-encode the frame length using three bytes instead of one.
+		payload := content[1:]
+		overlong := []byte{byte(len(payload)) | 0x80, 0x80, 0x00}
+		content = append(overlong, payload...)
+
+		packet, err := ReadPacket(bufio.NewReader(bytes.NewReader(content)), nil, StateHandshaking)
+		require.NoError(t, err)
+		assert.Equal(t, len(content), packet.Length)
+	})
+}
