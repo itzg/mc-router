@@ -234,3 +234,22 @@ func TestDecodeLoginPluginResponse(t *testing.T) {
 	_, _, err := DecodeLoginPluginResponse("not bytes")
 	require.Error(t, err)
 }
+
+func TestReadStringRejectsNegativeLength(t *testing.T) {
+	var buf bytes.Buffer
+	_ = WriteVarInt(&buf, -1)
+	buf.WriteString("localhost")
+
+	str, err := ReadString(&buf)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "negative")
+	assert.Empty(t, str)
+}
+
+func TestReadVarIntRejectsOverlongEncoding(t *testing.T) {
+	// A VarInt is at most 5 bytes; a continuation bit on the fifth byte
+	// means the encoding is malformed rather than a wider value.
+	_, err := ReadVarInt(bytes.NewBuffer([]byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x01}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too big")
+}

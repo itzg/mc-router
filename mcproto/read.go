@@ -233,7 +233,7 @@ func ReadVarInt(reader io.Reader) (int, error) {
 	b := make([]byte, 1)
 	var numRead uint = 0
 	result := 0
-	for numRead <= 5 {
+	for numRead < 5 {
 		n, err := reader.Read(b)
 		if err != nil {
 			return 0, err
@@ -274,6 +274,9 @@ func ReadString(reader io.Reader) (string, error) {
 	length, err := ReadVarInt(reader)
 	if err != nil {
 		return "", err
+	}
+	if length < 0 {
+		return "", errors.New("length cannot be negative")
 	}
 
 	b := make([]byte, 1)
