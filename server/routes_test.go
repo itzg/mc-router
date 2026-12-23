@@ -179,6 +179,31 @@ func Test_routesImpl_LoadingMOTD(t *testing.T) {
 	assert.Equal(t, "default loading", r.GetLoadingMOTD(""))
 }
 
+// HasRoute and the per-route MOTD lookups must normalize the address the same
+// way FindBackendForServerAddress does, otherwise a status ping that arrives
+// via an SRV record or TCP Shield finds its backend route but misses the
+// route's MOTDs (and HasRoute reports no route at all).
+func Test_routesImpl_LookupsNormalizeServerAddress(t *testing.T) {
+	r := NewRoutes(t.Context())
+	r.SimplifySRV(true)
+	r.CreateMapping("mc.example.com", "", nil, RouteOptions{AsleepMOTD: "asleep", LoadingMOTD: "loading"})
+
+	for _, host := range []string{
+		"mc.example.com",
+		"MC.Example.com.",
+		"mc.example.com///shield",
+		"_minecraft._tcp.mc.example.com",
+	} {
+		t.Run(host, func(t *testing.T) {
+			assert.True(t, r.HasRoute(host))
+			assert.Equal(t, "asleep", r.GetAsleepMOTD(host))
+			assert.Equal(t, "loading", r.GetLoadingMOTD(host))
+		})
+	}
+	assert.False(t, r.HasRoute("other.example.com"))
+	assert.Equal(t, "", r.GetAsleepMOTD("other.example.com"))
+}
+
 type mockRoutesListener struct {
 	mock.Mock
 }

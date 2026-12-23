@@ -245,7 +245,7 @@ func (r *routesImpl) GetAsleepMOTD(serverAddress string) string {
 		return formatMOTD(r.defaultRoute.asleepMOTD, r.defaultRoute.countdownDeadline)
 	}
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = r.normalizeServerAddress(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
 		return formatMOTD(m.asleepMOTD, m.countdownDeadline)
 	}
@@ -264,7 +264,7 @@ func (r *routesImpl) GetLoadingMOTD(serverAddress string) string {
 		return formatMOTD(r.defaultRoute.loadingMOTD, r.defaultRoute.countdownDeadline)
 	}
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = r.normalizeServerAddress(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
 		return formatMOTD(m.loadingMOTD, m.countdownDeadline)
 	}
@@ -311,7 +311,7 @@ func (r *routesImpl) HasRoute(serverAddress string) bool {
 	r.RLock()
 	defer r.RUnlock()
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = r.normalizeServerAddress(serverAddress)
 	_, exists := r.mappings[serverAddress]
 	return exists
 }
