@@ -1,3 +1,5 @@
+<!-- Please avoid Conventional Commit titles for the PR, such as "fix(scope):" since this repository uses labels, such as 'bug' or 'enhancement' to differentiate PR types -->
+
 ### Summary
 <!-- A concise, handwritten summary of what changed and why. -->
 
@@ -6,6 +8,10 @@
 
 ### Testing
 <!-- Briefly describe how you tested this change or for non-functional changes state "Not applicable". -->
+
+### AI-assisted tooling (optional)
+
+Briefly describe the AI tooling used and how it helped (e.g., drafting tests, refactoring), if not already clear from your commit trailers.
 
 ### Contributor declaration
 
