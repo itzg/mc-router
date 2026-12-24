@@ -282,7 +282,7 @@ func (r *routesImpl) SetCountdownDeadline(serverAddress string, deadline time.Ti
 		return
 	}
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = NormalizeServerAddress(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
 		m.countdownDeadline = deadline
 		r.mappings[serverAddress] = m
@@ -428,7 +428,7 @@ func (r *routesImpl) RemoveMapping(serverAddress string) bool {
 	defer r.Unlock()
 	logrus.WithField("serverAddress", serverAddress).Info("Deleting route")
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = NormalizeServerAddress(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
 		if r.downScaler != nil {
 			r.downScaler.Cancel(m.scalingTarget)
@@ -470,7 +470,7 @@ func (r *routesImpl) CreateMapping(serverAddress string, backend string, scaling
 	r.Lock()
 	defer r.Unlock()
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = NormalizeServerAddress(serverAddress)
 	// Capture the old state before sharedTarget updates the policy in place.
 	// Completing discovery can start the idle timer even if the backend was already routable.
 	previousPendingDiscovery := false
@@ -517,7 +517,7 @@ func (r *routesImpl) UpdateMapping(serverAddress string, backend string, scaling
 	r.Lock()
 	defer r.Unlock()
 
-	serverAddress = strings.ToLower(serverAddress)
+	serverAddress = NormalizeServerAddress(serverAddress)
 	// Capture the old state before sharedTarget updates the policy in place.
 	// Completing discovery can start the idle timer even if the backend was already routable.
 	previousPendingDiscovery := false
