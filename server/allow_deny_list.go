@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/google/uuid"
 	"os"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
 )
 
 type AllowDenyLists struct {
@@ -36,15 +39,18 @@ func entryMatchesPlayer(entry *PlayerInfo, userInfo *PlayerInfo) bool {
 		return false
 	}
 
+	// Minecraft usernames are unique regardless of case, and the name in a
+	// login packet can differ in case from the configured entry, so compare
+	// names case-insensitively.
 	if entry.Name != "" && entry.Uuid != uuid.Nil {
-		return *entry == *userInfo
+		return entry.Uuid == userInfo.Uuid && strings.EqualFold(entry.Name, userInfo.Name)
 	}
 
 	if entry.Uuid != uuid.Nil {
 		return entry.Uuid == userInfo.Uuid
 	}
 
-	return entry.Name == userInfo.Name
+	return strings.EqualFold(entry.Name, userInfo.Name)
 }
 
 func (allowDenyConfig *AllowDenyConfig) ServerAllowsPlayer(serverAddress string, userInfo *PlayerInfo) bool {
@@ -57,11 +63,21 @@ func (allowDenyConfig *AllowDenyConfig) ServerAllowsPlayer(serverAddress string,
 
 	allowlist := allowDenyConfig.Global.Allowlist
 	denylist := allowDenyConfig.Global.Denylist
-	serverAllowDenyConfig, ok := allowDenyConfig.Servers[serverAddress]
-	// Merges global allow/deny lists with server-specific allow/deny lists if provided
-	if ok {
-		allowlist = append(allowlist, serverAllowDenyConfig.Allowlist...)
-		denylist = append(denylist, serverAllowDenyConfig.Denylist...)
+	// The connector passes the normalized (lowercased, trailing dot trimmed)
+	// server address, while config keys are written by hand, so match keys
+	// under the same normalization. Otherwise a key such as
+	// "Server.My.Domain." silently never applies and its allowlist or
+	// denylist is ignored.
+	normalizedAddress := NormalizeServerAddress(serverAddress)
+	for configAddress, serverAllowDenyConfig := range allowDenyConfig.Servers {
+		if NormalizeServerAddress(configAddress) != normalizedAddress {
+			continue
+		}
+		// Merge global allow/deny lists with the server-specific ones.
+		// Concat copies instead of appending onto the global slice, whose
+		// backing array is shared across concurrent logins.
+		allowlist = slices.Concat(allowlist, serverAllowDenyConfig.Allowlist)
+		denylist = slices.Concat(denylist, serverAllowDenyConfig.Denylist)
 	}
 
 	// If the allowlist is not empty, the player must have an entry or they will be denied

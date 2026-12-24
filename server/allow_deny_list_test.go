@@ -208,6 +208,70 @@ func Test_allowDenyConfig_ServerAllowsPlayer(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "server allowlist key with different case and trailing dot",
+			allowDenyConfig: &AllowDenyConfig{
+				Servers: map[string]AllowDenyLists{
+					"Server.My.Domain.": AllowDenyLists{
+						Allowlist: []PlayerInfo{
+							*otherUserInfo,
+						},
+					},
+				},
+			},
+			args: args{
+				serverAddress: "server.my.domain",
+				userInfo:      validUserInfo,
+			},
+			want: false,
+		},
+		{
+			name: "server denylist key with different case",
+			allowDenyConfig: &AllowDenyConfig{
+				Servers: map[string]AllowDenyLists{
+					"SERVER.MY.DOMAIN": AllowDenyLists{
+						Denylist: []PlayerInfo{
+							*validUserInfo,
+						},
+					},
+				},
+			},
+			args: args{
+				serverAddress: "server.my.domain",
+				userInfo:      validUserInfo,
+			},
+			want: false,
+		},
+		{
+			name: "name-only denylist entry with different case",
+			allowDenyConfig: &AllowDenyConfig{
+				Global: AllowDenyLists{
+					Denylist: []PlayerInfo{
+						{Name: "Player_Name"},
+					},
+				},
+			},
+			args: args{
+				serverAddress: "server.my.domain",
+				userInfo:      validUserInfo,
+			},
+			want: false,
+		},
+		{
+			name: "name and uuid allowlist entry with different name case",
+			allowDenyConfig: &AllowDenyConfig{
+				Global: AllowDenyLists{
+					Allowlist: []PlayerInfo{
+						{Name: "PLAYER_NAME", Uuid: validUserInfo.Uuid},
+					},
+				},
+			},
+			args: args{
+				serverAddress: "server.my.domain",
+				userInfo:      validUserInfo,
+			},
+			want: true,
+		},
+		{
 			name: "player denied globally but allowed on server",
 			allowDenyConfig: &AllowDenyConfig{
 				Global: AllowDenyLists{
