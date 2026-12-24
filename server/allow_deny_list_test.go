@@ -1,10 +1,13 @@
 package server
 
 import (
-	"github.com/google/uuid"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_allowDenyConfig_ServerAllowsPlayer(t *testing.T) {
@@ -208,10 +211,10 @@ func Test_allowDenyConfig_ServerAllowsPlayer(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "server allowlist key with different case and trailing dot",
+			name: "server allowlist applies to that server",
 			allowDenyConfig: &AllowDenyConfig{
 				Servers: map[string]AllowDenyLists{
-					"Server.My.Domain.": AllowDenyLists{
+					"server.my.domain": AllowDenyLists{
 						Allowlist: []PlayerInfo{
 							*otherUserInfo,
 						},
@@ -225,10 +228,10 @@ func Test_allowDenyConfig_ServerAllowsPlayer(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "server denylist key with different case",
+			name: "server denylist applies to that server",
 			allowDenyConfig: &AllowDenyConfig{
 				Servers: map[string]AllowDenyLists{
-					"SERVER.MY.DOMAIN": AllowDenyLists{
+					"server.my.domain": AllowDenyLists{
 						Denylist: []PlayerInfo{
 							*validUserInfo,
 						},
@@ -300,4 +303,41 @@ func Test_allowDenyConfig_ServerAllowsPlayer(t *testing.T) {
 			assert.Equal(t, tt.want, allowed)
 		})
 	}
+}
+
+func TestParseAllowDenyConfig_NormalizesServerKeys(t *testing.T) {
+	writeConfig := func(t *testing.T, contents string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "allow-deny.json")
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		return path
+	}
+
+	t.Run("key with different case and trailing dot applies", func(t *testing.T) {
+		config, err := ParseAllowDenyConfig(writeConfig(t, `{
+			"servers": {
+				"Server.My.Domain.": {
+					"allowlist": [{"name": "other_player"}]
+				}
+			}
+		}`))
+		require.NoError(t, err)
+		assert.Contains(t, config.Servers, "server.my.domain")
+		assert.False(t, config.ServerAllowsPlayer("server.my.domain",
+			&PlayerInfo{Name: "player_name"}))
+		assert.True(t, config.ServerAllowsPlayer("server.my.domain",
+			&PlayerInfo{Name: "other_player"}))
+	})
+
+	t.Run("keys colliding after normalization are rejected", func(t *testing.T) {
+		_, err := ParseAllowDenyConfig(writeConfig(t, `{
+			"servers": {
+				"Server.My.Domain.": {"allowlist": [{"name": "player_name"}]},
+				"server.my.domain": {"denylist": [{"name": "player_name"}]}
+			}
+		}`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "both normalize to")
+		assert.Contains(t, err.Error(), `"server.my.domain"`)
+	})
 }

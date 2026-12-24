@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -28,6 +29,26 @@ func ParseAllowDenyConfig(allowDenyListPath string) (*AllowDenyConfig, error) {
 	err = json.Unmarshal(data, &allowDenyConfig)
 	if err != nil {
 		return nil, err
+	}
+	if allowDenyConfig.Servers != nil {
+		// Normalize the per-server keys once, here, so lookups by the
+		// already-normalized connection address match keys written by
+		// hand with different case or a trailing dot, e.g.
+		// "Server.My.Domain.". Reject keys that collide after
+		// normalization rather than silently merging their rules.
+		normalizedServers := make(map[string]AllowDenyLists, len(allowDenyConfig.Servers))
+		originalKeys := make(map[string]string, len(allowDenyConfig.Servers))
+		for configAddress, lists := range allowDenyConfig.Servers {
+			normalizedAddress := NormalizeServerAddress(configAddress)
+			if originalKey, ok := originalKeys[normalizedAddress]; ok {
+				return nil, fmt.Errorf(
+					"allow/deny config keys %q and %q both normalize to %q",
+					originalKey, configAddress, normalizedAddress)
+			}
+			originalKeys[normalizedAddress] = configAddress
+			normalizedServers[normalizedAddress] = lists
+		}
+		allowDenyConfig.Servers = normalizedServers
 	}
 	return &allowDenyConfig, nil
 }
@@ -63,16 +84,10 @@ func (allowDenyConfig *AllowDenyConfig) ServerAllowsPlayer(serverAddress string,
 
 	allowlist := allowDenyConfig.Global.Allowlist
 	denylist := allowDenyConfig.Global.Denylist
-	// The connector passes the normalized (lowercased, trailing dot trimmed)
-	// server address, while config keys are written by hand, so match keys
-	// under the same normalization. Otherwise a key such as
-	// "Server.My.Domain." silently never applies and its allowlist or
-	// denylist is ignored.
-	normalizedAddress := NormalizeServerAddress(serverAddress)
-	for configAddress, serverAllowDenyConfig := range allowDenyConfig.Servers {
-		if NormalizeServerAddress(configAddress) != normalizedAddress {
-			continue
-		}
+	// The connector passes the already-normalized server address and
+	// ParseAllowDenyConfig normalizes the config keys, so this is a
+	// direct lookup.
+	if serverAllowDenyConfig, ok := allowDenyConfig.Servers[serverAddress]; ok {
 		// Merge global allow/deny lists with the server-specific ones.
 		// Concat copies instead of appending onto the global slice, whose
 		// backing array is shared across concurrent logins.
