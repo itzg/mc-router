@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -95,6 +97,38 @@ func TestReadFrameTruncatedPayload(t *testing.T) {
 	frame, err := ReadFrame(bytes.NewBuffer([]byte{0x05, 0x00, 0x01}), nil)
 	require.Error(t, err)
 	assert.Nil(t, frame)
+}
+
+func TestReadByteArray(t *testing.T) {
+	data, err := ReadByteArray(bytes.NewBufferString("abcd"), 3)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("abc"), data)
+
+	_, err = ReadByteArray(bytes.NewBufferString("abc"), 4)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
+	_, err = ReadByteArray(&bytes.Buffer{}, 4)
+	assert.ErrorIs(t, err, io.EOF)
+}
+
+func TestDecodeLoginStartHugeKeyLength(t *testing.T) {
+	// The length comes from the client, so it must not decide how much memory is allocated
+	const keyLength = 64 << 20
+
+	var buf bytes.Buffer
+	require.NoError(t, WriteString(&buf, "itzg"))
+	buf.WriteByte(1)           // has signature data
+	buf.Write(make([]byte, 8)) // expiration time
+	require.NoError(t, WriteVarInt(&buf, keyLength))
+	buf.WriteString("too short")
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := DecodeLoginStart(ProtocolVersion1_19, buf.Bytes())
+	runtime.ReadMemStats(&after)
+
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(keyLength/64))
 }
 
 func TestHandshakeThenStatus(t *testing.T) {

@@ -316,15 +316,22 @@ func ReadByte(reader io.Reader) (byte, error) {
 	}
 }
 
+// ReadByteArray reads exactly length bytes. The length usually comes from the client, so the
+// result grows with the bytes that are really there instead of being allocated up front.
 func ReadByteArray(reader io.Reader, length int) ([]byte, error) {
 	if length < 0 {
 		return nil, errors.New("length cannot be negative")
 	}
 
-	data := make([]byte, length)
-	_, err := io.ReadFull(reader, data)
+	data, err := io.ReadAll(io.LimitReader(reader, int64(length)))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) < length {
+		if len(data) == 0 {
+			return nil, io.EOF
+		}
+		return nil, io.ErrUnexpectedEOF
 	}
 	return data, nil
 }
