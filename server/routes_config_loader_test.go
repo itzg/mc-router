@@ -111,3 +111,32 @@ func TestLegacyRoutesConfigRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestRoutesConfigReapplyRemovesStaleMappings(t *testing.T) {
+	routes := NewRoutes(t.Context())
+	loader := NewRoutesConfigLoader(nil, routes)
+	path := filepath.Join(t.TempDir(), "routes.json")
+
+	require.NoError(t, os.WriteFile(path, []byte(`{"default-server":"default:25565","mappings":{"a.example.com":"a:25565","b.example.com":"b:25565"}}`), 0600))
+	require.NoError(t, loader.Load(path))
+	require.True(t, routes.HasRoute("a.example.com"))
+	require.True(t, routes.HasRoute("b.example.com"))
+
+	// A route registered outside the config file, eg. from Docker/Kubernetes
+	// discovery or the CLI mappings, is not the loader's to remove.
+	routes.CreateMapping("external.example.com", "external:25565", nil, RouteOptions{})
+
+	// The watcher re-applies the file through Load after a change. A mapping
+	// deleted from the file must stop routing instead of lingering.
+	require.NoError(t, os.WriteFile(path, []byte(`{"default-server":"default:25565","mappings":{"a.example.com":"a2:25565"}}`), 0600))
+	require.NoError(t, loader.Load(path))
+	assert.False(t, routes.HasRoute("b.example.com"), "mapping removed from the config file still routes")
+	assert.True(t, routes.HasRoute("external.example.com"), "route from outside the config file was removed")
+	assert.Equal(t, "a2:25565", routes.GetMappings()["a.example.com"].Backend)
+
+	// Reload (SIGHUP) applies the same rule instead of resetting every route.
+	require.NoError(t, os.WriteFile(path, []byte(`{"default-server":"default:25565","mappings":{}}`), 0600))
+	require.NoError(t, loader.Reload())
+	assert.False(t, routes.HasRoute("a.example.com"), "mapping removed from the config file still routes after Reload")
+	assert.True(t, routes.HasRoute("external.example.com"), "Reload removed a route from outside the config file")
+}
