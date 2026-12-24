@@ -543,3 +543,29 @@ func Test_routesImpl_ReusesScalingTargetByKey(t *testing.T) {
 		assert.False(t, st.StartScaling(), host)
 	}
 }
+
+// Registration must normalize the same way lookups do: a route registered
+// with a trailing root-zone dot (as FQDNs are often written in DNS records,
+// labels and annotations) was stored under that literal key, while every
+// lookup strips the dot, so the route could never match.
+func Test_routesImpl_RegistrationNormalizesServerAddress(t *testing.T) {
+	r := NewRoutes(t.Context())
+	r.CreateMapping("MC.Example.com.", "backend:25565", nil, RouteOptions{})
+
+	backend, _, _, _, _, _ := r.FindBackendForServerAddress(t.Context(), "mc.example.com")
+	assert.Equal(t, "backend:25565", backend)
+	assert.True(t, r.HasRoute("mc.example.com"))
+	assert.Equal(t, map[string]RouteConfig{
+		"mc.example.com": {Backend: "backend:25565"},
+	}, r.GetMappings())
+
+	// Updating and removing via a differently-written form of the same
+	// address must hit the same route.
+	r.UpdateMapping("mc.example.com.", "other:25565", nil, RouteOptions{})
+	backend, _, _, _, _, _ = r.FindBackendForServerAddress(t.Context(), "MC.EXAMPLE.COM")
+	assert.Equal(t, "other:25565", backend)
+	assert.Len(t, r.GetMappings(), 1)
+
+	assert.True(t, r.RemoveMapping("Mc.Example.Com."))
+	assert.False(t, r.HasRoute("mc.example.com"))
+}
