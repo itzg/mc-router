@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -542,4 +545,221 @@ func Test_routesImpl_ReusesScalingTargetByKey(t *testing.T) {
 		assert.Same(t, first, st, host)
 		assert.False(t, st.StartScaling(), host)
 	}
+}
+
+type mockDownScaler struct {
+	mock.Mock
+}
+
+func (m *mockDownScaler) Reset() {
+	m.Called()
+}
+
+func (m *mockDownScaler) Start(ctx context.Context, scalingTarget ScalingTarget, routes IRoutes) {
+	m.Called(ctx, scalingTarget, routes)
+}
+
+func (m *mockDownScaler) Cancel(scalingTarget ScalingTarget) {
+	m.Called(scalingTarget)
+}
+
+func (m *mockDownScaler) HandleContextDone(ctx context.Context) {
+	m.Called(ctx)
+}
+
+func Test_routesImpl_RemoveDefaultRoute(t *testing.T) {
+	waker := func(context.Context) (string, error) { return "default:25565", nil }
+	sleeper := func(context.Context) error { return nil }
+	proxyProto := true
+	opts := RouteOptions{
+		Waker:         waker,
+		Sleeper:       sleeper,
+		AsleepMOTD:    "asleep",
+		LoadingMOTD:   "loading",
+		ProxyProtocol: &proxyProto,
+	}
+
+	t.Run("clears route and cancels unshared down-scaler", func(t *testing.T) {
+		ds := &mockDownScaler{}
+		target := TestingScalingTarget("default-target")
+		ds.On("Start", mock.Anything, target, mock.Anything).Return().Once()
+		ds.On("Cancel", target).Return().Once()
+
+		listener := &mockRoutesListener{}
+		listener.On("OnDefaultRouteSet", "default:25565").Return().Once()
+		listener.On("OnDefaultRouteRemoved").Return().Once()
+
+		r := NewRoutes(t.Context()).WithListener(listener)
+		r.WithDownScaler(ds)
+
+		r.SetDefaultRoute("default:25565", target, opts)
+		r.RemoveDefaultRoute()
+		// Second removal must be a no-op once defaultRoute is cleared.
+		r.RemoveDefaultRoute()
+
+		ds.AssertExpectations(t)
+		listener.AssertExpectations(t)
+
+		backend, scalingTarget, gotWaker, gotSleeper := r.GetDefaultRoute()
+		assert.Empty(t, backend)
+		assert.Nil(t, scalingTarget)
+		assert.Nil(t, gotWaker)
+		assert.Nil(t, gotSleeper)
+		assert.Nil(t, r.GetSleeper(target))
+		assert.Nil(t, r.GetProxyProtocol(""))
+		assert.Empty(t, r.GetAsleepMOTD(""))
+		assert.Empty(t, r.GetLoadingMOTD(""))
+
+		resolved, _, _, _, _, _ := r.FindBackendForServerAddress(t.Context(), "unknown.example.com")
+		assert.Empty(t, resolved)
+	})
+
+	t.Run("preserves down-scaler when named mapping shares scaling target", func(t *testing.T) {
+		ds := &mockDownScaler{}
+		target := TestingScalingTarget("shared-swarm-service")
+		ds.On("Start", mock.Anything, target, mock.Anything).Return()
+
+		r := NewRoutes(t.Context())
+		r.WithDownScaler(ds)
+
+		r.CreateMapping("mc.example.com", "backend:25565", target, opts)
+		r.SetDefaultRoute("backend:25565", target, opts)
+
+		r.RemoveDefaultRoute()
+
+		ds.AssertNotCalled(t, "Cancel", mock.Anything)
+		backend, _, _, _ := r.GetDefaultRoute()
+		assert.Empty(t, backend)
+		assert.True(t, r.HasRoute("mc.example.com"))
+	})
+
+	t.Run("does not panic with enabled down-scaler and nil scaling target", func(t *testing.T) {
+		r := NewRoutes(t.Context())
+		r.WithDownScaler(NewDownScaler(true, time.Minute))
+
+		r.SetDefaultRoute("default:25565", nil, RouteOptions{})
+		require.NotPanics(t, func() {
+			r.RemoveDefaultRoute()
+		})
+
+		backend, _, _, _ := r.GetDefaultRoute()
+		assert.Empty(t, backend)
+	})
+
+	t.Run("SetDefaultRoute cancels replaced unshared scaling target", func(t *testing.T) {
+		ds := &mockDownScaler{}
+		oldTarget := TestingScalingTarget("old-default")
+		newTarget := TestingScalingTarget("new-default")
+		ds.On("Start", mock.Anything, oldTarget, mock.Anything).Return().Once()
+		ds.On("Cancel", oldTarget).Return().Once()
+		ds.On("Start", mock.Anything, newTarget, mock.Anything).Return().Once()
+
+		r := NewRoutes(t.Context())
+		r.WithDownScaler(ds)
+
+		r.SetDefaultRoute("old:25565", oldTarget, opts)
+		r.SetDefaultRoute("new:25565", newTarget, opts)
+
+		ds.AssertExpectations(t)
+	})
+}
+
+func Test_routesImpl_ResetClearsDefaultRoute(t *testing.T) {
+	ds := &mockDownScaler{}
+	target := TestingScalingTarget("default-target")
+	ds.On("Start", mock.Anything, target, mock.Anything).Return().Once()
+	ds.On("Reset").Return().Once()
+
+	listener := &mockRoutesListener{}
+	listener.On("OnDefaultRouteSet", "default:25565").Return().Once()
+	listener.On("OnDefaultRouteRemoved").Return().Once()
+
+	waker := func(context.Context) (string, error) { return "default:25565", nil }
+	sleeper := func(context.Context) error { return nil }
+	proxyProto := true
+
+	r := NewRoutes(t.Context()).WithListener(listener)
+	r.WithDownScaler(ds)
+	r.SetDefaultRoute("default:25565", target, RouteOptions{
+		Waker:         waker,
+		Sleeper:       sleeper,
+		AsleepMOTD:    "asleep",
+		LoadingMOTD:   "loading",
+		ProxyProtocol: &proxyProto,
+	})
+
+	r.Reset()
+	// Subsequent RemoveDefaultRoute must be a no-op once Reset cleared defaultRoute.
+	r.RemoveDefaultRoute()
+
+	ds.AssertExpectations(t)
+	listener.AssertExpectations(t)
+
+	backend, scalingTarget, gotWaker, gotSleeper := r.GetDefaultRoute()
+	assert.Empty(t, backend)
+	assert.Nil(t, scalingTarget)
+	assert.Nil(t, gotWaker)
+	assert.Nil(t, gotSleeper)
+	assert.Nil(t, r.GetSleeper(target))
+	assert.Nil(t, r.GetProxyProtocol(""))
+	assert.Empty(t, r.GetAsleepMOTD(""))
+	assert.Empty(t, r.GetLoadingMOTD(""))
+
+	resolved, _, _, _, _, _ := r.FindBackendForServerAddress(t.Context(), "unknown.example.com")
+	assert.Empty(t, resolved)
+}
+
+func Test_routesImpl_GetDefaultRouteConcurrentAccess(t *testing.T) {
+	origOut := logrus.StandardLogger().Out
+	logrus.SetOutput(io.Discard)
+	t.Cleanup(func() { logrus.SetOutput(origOut) })
+
+	r := NewRoutes(t.Context())
+	target := TestingScalingTarget("default-target")
+	opts := RouteOptions{
+		Waker:   func(context.Context) (string, error) { return "default:25565", nil },
+		Sleeper: func(context.Context) error { return nil },
+	}
+
+	start := make(chan struct{})
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		<-start
+		for i := range 100 {
+			r.SetDefaultRoute("default:25565", target, opts)
+			if i%2 == 0 {
+				r.RemoveDefaultRoute()
+			} else {
+				r.Reset()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				backend, st, waker, sleeper := r.GetDefaultRoute()
+				if backend == "" {
+					assert.Nil(t, st)
+					assert.Nil(t, waker)
+					assert.Nil(t, sleeper)
+				} else {
+					assert.Equal(t, "default:25565", backend)
+					assert.Equal(t, target, st)
+					assert.NotNil(t, waker)
+					assert.NotNil(t, sleeper)
+				}
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
 }
