@@ -91,6 +91,42 @@ func TestClientFilter_Allow(t *testing.T) {
 			assertErr: assert.NoError,
 		},
 		{
+			name: "deny cidr - ipv4-mapped client",
+			args: args{
+				deny:  []string{"192.168.0.0/16"},
+				input: "::ffff:192.168.1.2",
+			},
+			want:      false,
+			assertErr: assert.NoError,
+		},
+		{
+			name: "allow cidr - ipv4-mapped client",
+			args: args{
+				allow: []string{"192.168.0.0/16"},
+				input: "::ffff:192.168.1.2",
+			},
+			want:      true,
+			assertErr: assert.NoError,
+		},
+		{
+			name: "deny single - ipv4-mapped entry",
+			args: args{
+				deny:  []string{"::ffff:192.168.2.5"},
+				input: "192.168.2.5",
+			},
+			want:      false,
+			assertErr: assert.NoError,
+		},
+		{
+			name: "allow cidr - ipv4-mapped entry",
+			args: args{
+				allow: []string{"::ffff:192.168.1.0/120"},
+				input: "192.168.1.2",
+			},
+			want:      true,
+			assertErr: assert.NoError,
+		},
+		{
 			name: "mix allow",
 			args: args{
 				allow: []string{"192.168.1.6"},
@@ -170,4 +206,9 @@ func TestNewClientFilter(t *testing.T) {
 			tt.assertErr(t, err, fmt.Sprintf("NewClientFilter(%v, %v)", tt.args.allow, tt.args.deny))
 		})
 	}
+}
+
+func TestClientFilter_AllowAll(t *testing.T) {
+	f := NewClientFilterAllowAll()
+	assert.True(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
 }

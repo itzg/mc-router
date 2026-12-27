@@ -158,8 +158,10 @@ func (r *RoutesConfigLoader) SaveRoutes() {
 	logrus.Info("Saved routes config")
 }
 
+// isEnabled is nil-safe: NewServer leaves the loader nil when no routes
+// config file is configured, and a SIGHUP reload must then be a no-op.
 func (r *RoutesConfigLoader) isEnabled() bool {
-	return r.fileName != ""
+	return r != nil && r.fileName != ""
 }
 
 func (r *RoutesConfigLoader) readFile() (*RoutesConfigSchema, error) {

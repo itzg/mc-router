@@ -38,17 +38,26 @@ func newAddrMatcher(filters []string) (*addrMatcher, error) {
 }
 
 func (a *addrMatcher) Match(addr netip.Addr) bool {
-	for _, a := range a.addrs {
-
-		// Before comparison, need to unmap addresses such as
-		// ::ffff:127.0.0.1
-		unmapped := addr.Unmap()
-		if a == unmapped {
+	// A client on a dual-stack listener arrives as an IPv4-mapped address
+	// such as ::ffff:127.0.0.1, and a filter entry can be written that way
+	// too. Compare the unmapped form as well so both spellings of an IPv4
+	// address match the same entries. Prefix.Contains does not do this
+	// itself: 127.0.0.0/8 does not contain ::ffff:127.0.0.1.
+	unmapped := addr.Unmap()
+	for _, candidate := range a.addrs {
+		if candidate.Unmap() == unmapped {
 			return true
 		}
 	}
+	// The mapped spelling of the client, for prefixes written that way
+	// (such as ::ffff:192.168.1.0/120) when the client arrived as IPv4.
+	mapped := addr
+	if unmapped.Is4() {
+		v4 := unmapped.As4()
+		mapped = netip.AddrFrom16([16]byte{10: 0xff, 11: 0xff, 12: v4[0], 13: v4[1], 14: v4[2], 15: v4[3]})
+	}
 	for _, p := range a.prefixes {
-		if p.Contains(addr) {
+		if p.Contains(addr) || p.Contains(unmapped) || p.Contains(mapped) {
 			return true
 		}
 	}
@@ -56,7 +65,7 @@ func (a *addrMatcher) Match(addr netip.Addr) bool {
 }
 
 func (a *addrMatcher) Empty() bool {
-	return len(a.addrs) == 0 && len(a.prefixes) == 0
+	return a == nil || (len(a.addrs) == 0 && len(a.prefixes) == 0)
 }
 
 // ClientFilter performs allow/deny filtering of client IP addresses

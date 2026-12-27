@@ -7,8 +7,11 @@ import (
 )
 
 type Frame struct {
-	Length  int
-	Payload []byte
+	Length int
+	// LengthPrefixBytes is how many bytes the VarInt frame-length
+	// prefix occupied on the wire.
+	LengthPrefixBytes int
+	Payload           []byte
 }
 
 type State int
@@ -147,7 +150,3 @@ type PingPayload struct {
 type ByteReader interface {
 	ReadByte() (byte, error)
 }
-
-const (
-	PacketLengthFieldBytes = 1
-)

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -50,8 +49,9 @@ func ReadPacket(reader *bufio.Reader, addr net.Addr, state State) (*Packet, erro
 		return nil, err
 	}
 
-	// Packet length is frame length (bytes for packetID and data) plus bytes used to store the frame length data
-	packet := &Packet{Length: frame.Length + PacketLengthFieldBytes}
+	// Packet length is the frame length (packet ID and data) plus the
+	// bytes the VarInt length prefix occupied on the wire
+	packet := &Packet{Length: frame.Length + frame.LengthPrefixBytes}
 
 	remainder := bytes.NewBuffer(frame.Payload)
 
@@ -201,10 +201,15 @@ func ReadFrame(reader io.Reader, addr net.Addr) (*Frame, error) {
 	var err error
 	frame := &Frame{}
 
-	frame.Length, err = ReadVarInt(reader)
+	// Count the bytes the length prefix actually occupies on the wire:
+	// it is a VarInt, so frames of 128 bytes or more (or a non-canonical
+	// encoding) use more than one byte.
+	prefix := &countingReader{reader: reader}
+	frame.Length, err = ReadVarInt(prefix)
 	if err != nil {
 		return nil, err
 	}
+	frame.LengthPrefixBytes = prefix.count
 
 	if frame.Length < 0 {
 		return nil, errors.Errorf("frame length %d is negative", frame.Length)
@@ -219,30 +224,8 @@ func ReadFrame(reader io.Reader, addr net.Addr) (*Frame, error) {
 		Trace("Read frame length")
 
 	frame.Payload = make([]byte, frame.Length)
-	total := 0
-	for total < frame.Length {
-		readIntoThis := frame.Payload[total:]
-		n, err := reader.Read(readIntoThis)
-		if err != nil {
-			if err != io.EOF {
-				return nil, err
-			}
-		}
-		total += n
-		logrus.
-			WithField("client", addr).
-			WithField("total", total).
-			WithField("length", frame.Length).
-			Trace("Reading frame content")
-
-		if n == 0 {
-			logrus.
-				WithField("client", addr).
-				WithField("frame", frame).
-				Debug("No progress on frame reading")
-
-			time.Sleep(100 * time.Millisecond)
-		}
+	if _, err := io.ReadFull(reader, frame.Payload); err != nil {
+		return nil, err
 	}
 
 	logrus.
@@ -256,7 +239,7 @@ func ReadVarInt(reader io.Reader) (int, error) {
 	b := make([]byte, 1)
 	var numRead uint = 0
 	result := 0
-	for numRead <= 5 {
+	for numRead < 5 {
 		n, err := reader.Read(b)
 		if err != nil {
 			return 0, err
@@ -298,6 +281,9 @@ func ReadString(reader io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if length < 0 {
+		return "", errors.New("length cannot be negative")
+	}
 
 	b := make([]byte, 1)
 	var strBuilder strings.Builder
@@ -330,15 +316,22 @@ func ReadByte(reader io.Reader) (byte, error) {
 	}
 }
 
+// ReadByteArray reads exactly length bytes. The length usually comes from the client, so the
+// result grows with the bytes that are really there instead of being allocated up front.
 func ReadByteArray(reader io.Reader, length int) ([]byte, error) {
 	if length < 0 {
 		return nil, errors.New("length cannot be negative")
 	}
 
-	data := make([]byte, length)
-	_, err := io.ReadFull(reader, data)
+	data, err := io.ReadAll(io.LimitReader(reader, int64(length)))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) < length {
+		if len(data) == 0 {
+			return nil, io.EOF
+		}
+		return nil, io.ErrUnexpectedEOF
 	}
 	return data, nil
 }
@@ -377,4 +370,15 @@ func ReadUuid(reader io.Reader) (uuid.UUID, error) {
 		return uuid.UUID{}, err
 	}
 	return uuid.FromBytes(uuidBytes)
+}
+
+type countingReader struct {
+	reader io.Reader
+	count  int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	c.count += n
+	return n, err
 }
