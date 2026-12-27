@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -86,6 +88,47 @@ func TestReadFrameRejectsNegativeLength(t *testing.T) {
 	frame, err := ReadFrame(bytes.NewBuffer([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0x0F}), nil)
 	require.Error(t, err)
 	assert.Nil(t, frame)
+}
+
+// A client that disconnects part-way through a frame must produce an error
+// rather than leaving ReadFrame waiting for bytes that will never arrive.
+func TestReadFrameTruncatedPayload(t *testing.T) {
+	// Frame length 5, but only 2 payload bytes before EOF.
+	frame, err := ReadFrame(bytes.NewBuffer([]byte{0x05, 0x00, 0x01}), nil)
+	require.Error(t, err)
+	assert.Nil(t, frame)
+}
+
+func TestReadByteArray(t *testing.T) {
+	data, err := ReadByteArray(bytes.NewBufferString("abcd"), 3)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("abc"), data)
+
+	_, err = ReadByteArray(bytes.NewBufferString("abc"), 4)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
+	_, err = ReadByteArray(&bytes.Buffer{}, 4)
+	assert.ErrorIs(t, err, io.EOF)
+}
+
+func TestDecodeLoginStartHugeKeyLength(t *testing.T) {
+	// The length comes from the client, so it must not decide how much memory is allocated
+	const keyLength = 64 << 20
+
+	var buf bytes.Buffer
+	require.NoError(t, WriteString(&buf, "itzg"))
+	buf.WriteByte(1)           // has signature data
+	buf.Write(make([]byte, 8)) // expiration time
+	require.NoError(t, WriteVarInt(&buf, keyLength))
+	buf.WriteString("too short")
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := DecodeLoginStart(ProtocolVersion1_19, buf.Bytes())
+	runtime.ReadMemStats(&after)
+
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(keyLength/64))
 }
 
 func TestHandshakeThenStatus(t *testing.T) {
@@ -224,4 +267,64 @@ func TestDecodeLoginPluginResponse(t *testing.T) {
 
 	_, _, err := DecodeLoginPluginResponse("not bytes")
 	require.Error(t, err)
+}
+
+func TestReadStringRejectsNegativeLength(t *testing.T) {
+	var buf bytes.Buffer
+	_ = WriteVarInt(&buf, -1)
+	buf.WriteString("localhost")
+
+	str, err := ReadString(&buf)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "negative")
+	assert.Empty(t, str)
+}
+
+func TestReadVarIntRejectsOverlongEncoding(t *testing.T) {
+	// A VarInt is at most 5 bytes; a continuation bit on the fifth byte
+	// means the encoding is malformed rather than a wider value.
+	_, err := ReadVarInt(bytes.NewBuffer([]byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x01}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too big")
+}
+
+// Packet.Length is used to skip the handshake frame in the buffered
+// pre-read content, so it must count every byte read from the wire,
+// including a multi-byte VarInt frame-length prefix.
+func TestReadPacketLengthCountsLengthPrefixBytes(t *testing.T) {
+	buildHandshake := func(address string) []byte {
+		var payload bytes.Buffer
+		_ = WriteVarInt(&payload, PacketIdHandshake)
+		_ = WriteVarInt(&payload, int32(ProtocolVersion1_21_5))
+		_ = WriteString(&payload, address)
+		payload.Write([]byte{0x63, 0xDD}) // port 25565
+		_ = WriteVarInt(&payload, int32(StateStatus))
+
+		var framed bytes.Buffer
+		_ = WriteVarInt(&framed, int32(payload.Len()))
+		framed.Write(payload.Bytes())
+		return framed.Bytes()
+	}
+
+	t.Run("frame length needs two VarInt bytes", func(t *testing.T) {
+		// A long server address pushes the frame length past 127.
+		content := buildHandshake(strings.Repeat("a", 150) + ".example.com")
+		require.GreaterOrEqual(t, len(content), 128)
+
+		packet, err := ReadPacket(bufio.NewReader(bytes.NewReader(content)), nil, StateHandshaking)
+		require.NoError(t, err)
+		assert.Equal(t, len(content), packet.Length)
+	})
+
+	t.Run("non-canonical length encoding", func(t *testing.T) {
+		content := buildHandshake("localhost")
+		// Re-encode the frame length using three bytes instead of one.
+		payload := content[1:]
+		overlong := []byte{byte(len(payload)) | 0x80, 0x80, 0x00}
+		content = append(overlong, payload...)
+
+		packet, err := ReadPacket(bufio.NewReader(bytes.NewReader(content)), nil, StateHandshaking)
+		require.NoError(t, err)
+		assert.Equal(t, len(content), packet.Length)
+	})
 }

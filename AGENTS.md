@@ -1,7 +1,13 @@
-# CLAUDE.md
+## Contribution & PR Expectations
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This repository is maintained by a single maintainer. When generating code, commit messages, or PR descriptions:
 
+- **Surface questions & trade-offs first:** If a change involves design ambiguity, assumptions, or notable trade-offs, list them clearly at the very top of any drafted PR description or comment. Keep trade-offs brief and scannable.
+- **Keep summaries concise:** Draft short, direct summaries stating *what* changed and *why*. Avoid verbose, boilerplate-heavy LLM prose.
+- **Match existing conventions:** Follow the repository's current style, idioms, and structure. Keep diffs minimal and focused on the task.
+- **No AI co-authors:** Do not add `Co-authored-by:` trailers for AI tools in commit messages.
+- **Flag incomplete work:** If tests aren't run or the approach needs early feedback, explicitly note that and suggest marking the PR as a draft (`WIP`).
+- 
 ## Project Overview
 
 mc-router is a Minecraft Java Edition reverse proxy that routes client connections to backend servers based on the requested server address (hostname). It multiplexes multiple Minecraft servers onto a single public IP/port and supports auto-discovery via Kubernetes and Docker, auto-scaling (scale to zero/one), webhooks, rate limiting, IP filtering, PROXY protocol, and ngrok tunneling.
