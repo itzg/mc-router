@@ -608,6 +608,26 @@ func Test_routesImpl_RemoveDefaultRoute(t *testing.T) {
 		assert.True(t, r.HasRoute("mc.example.com"))
 	})
 
+	t.Run("preserves down-scaler when default route shares removed mapping target", func(t *testing.T) {
+		ds := &mockDownScaler{}
+		target := TestingScalingTarget("shared-route-target")
+		ds.On("Start", mock.Anything, target, mock.Anything).Return().Twice()
+		ds.On("Cancel", target).Return().Once()
+
+		r := NewRoutes(t.Context())
+		r.WithDownScaler(ds)
+
+		r.CreateMapping("mc.example.com", "mapping:25565", target, opts)
+		r.SetDefaultRoute("default:25565", target, opts)
+
+		require.True(t, r.RemoveMapping("mc.example.com"))
+		ds.AssertNotCalled(t, "Cancel", target)
+
+		r.RemoveDefaultRoute()
+
+		ds.AssertExpectations(t)
+	})
+
 	t.Run("does not panic with enabled down-scaler and nil scaling target", func(t *testing.T) {
 		r := NewRoutes(t.Context())
 		r.WithDownScaler(NewDownScaler(true, time.Minute))

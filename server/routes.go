@@ -169,11 +169,15 @@ func (r *routesImpl) Reset() {
 	}
 }
 
-func (r *routesImpl) hasMappingForScalingKeyLocked(key string) bool {
+func (r *routesImpl) hasRoutableRouteForScalingKeyLocked(key string) bool {
 	for _, m := range r.mappings {
-		if m.scalingTarget != nil && m.scalingTarget.ScalingKey() == key {
+		if m.backend != "" && m.scalingTarget != nil && m.scalingTarget.ScalingKey() == key {
 			return true
 		}
+	}
+	if r.defaultRoute != nil && r.defaultRoute.backend != "" &&
+		r.defaultRoute.scalingTarget != nil && r.defaultRoute.scalingTarget.ScalingKey() == key {
+		return true
 	}
 	return false
 }
@@ -196,7 +200,7 @@ func (r *routesImpl) SetDefaultRoute(backend string, scalingTarget ScalingTarget
 	if r.downScaler != nil && prev != nil && prev.scalingTarget != nil {
 		prevKey := prev.scalingTarget.ScalingKey()
 		replacedOrCleared := backend == "" || scalingTarget == nil || prevKey != scalingTarget.ScalingKey()
-		if replacedOrCleared && !r.hasMappingForScalingKeyLocked(prevKey) {
+		if replacedOrCleared && !r.hasRoutableRouteForScalingKeyLocked(prevKey) {
 			r.downScaler.Cancel(prev.scalingTarget)
 		}
 	}
@@ -236,7 +240,7 @@ func (r *routesImpl) RemoveDefaultRoute() {
 	target := r.defaultRoute.scalingTarget
 	r.defaultRoute = nil
 
-	if r.downScaler != nil && target != nil && !r.hasMappingForScalingKeyLocked(target.ScalingKey()) {
+	if r.downScaler != nil && target != nil && !r.hasRoutableRouteForScalingKeyLocked(target.ScalingKey()) {
 		r.downScaler.Cancel(target)
 	}
 
@@ -458,10 +462,12 @@ func (r *routesImpl) RemoveMapping(serverAddress string) bool {
 
 	serverAddress = strings.ToLower(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
-		if r.downScaler != nil {
+		delete(r.mappings, serverAddress)
+
+		if r.downScaler != nil && m.scalingTarget != nil &&
+			!r.hasRoutableRouteForScalingKeyLocked(m.scalingTarget.ScalingKey()) {
 			r.downScaler.Cancel(m.scalingTarget)
 		}
-		delete(r.mappings, serverAddress)
 
 		for _, listener := range r.routesListeners {
 			listener.OnRouteRemoved(serverAddress)
@@ -558,7 +564,9 @@ func (r *routesImpl) UpdateMapping(serverAddress string, backend string, scaling
 	if r.downScaler != nil && scalingTarget != nil {
 		// Cancel the timer when the backend disappears (container stopped externally).
 		if backend == "" {
-			r.downScaler.Cancel(scalingTarget)
+			if !r.hasRoutableRouteForScalingKeyLocked(scalingTarget.ScalingKey()) {
+				r.downScaler.Cancel(scalingTarget)
+			}
 			// start timer on a backend transition from down/waking to ready
 		} else if hasPrevious && prev.backend == "" && !scalingTarget.IsScaling() {
 			r.downScaler.Start(r.ctx, scalingTarget, r)
