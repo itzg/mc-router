@@ -51,6 +51,8 @@ type RoutesHandler interface {
 	RemoveMapping(serverAddress string) bool
 }
 
+// RoutesListener receives route lifecycle notifications.
+// Callbacks are invoked while the routes lock is held and must not synchronously call back into IRoutes.
 type RoutesListener interface {
 	// OnRouteAdded is called when a new route is added.
 	OnRouteAdded(serverAddress string, backend string)
@@ -156,6 +158,7 @@ func (r *routesImpl) Reset() {
 	}
 
 	r.mappings = make(map[string]mapping)
+	r.defaultRoute = nil
 
 	for _, listener := range r.routesListeners {
 		listener.OnDefaultRouteRemoved()
@@ -166,11 +169,25 @@ func (r *routesImpl) Reset() {
 	}
 }
 
+func (r *routesImpl) hasRoutableRouteForScalingKeyLocked(key string) bool {
+	for _, m := range r.mappings {
+		if m.backend != "" && m.scalingTarget != nil && m.scalingTarget.ScalingKey() == key {
+			return true
+		}
+	}
+	if r.defaultRoute != nil && r.defaultRoute.backend != "" &&
+		r.defaultRoute.scalingTarget != nil && r.defaultRoute.scalingTarget.ScalingKey() == key {
+		return true
+	}
+	return false
+}
+
 func (r *routesImpl) SetDefaultRoute(backend string, scalingTarget ScalingTarget, options RouteOptions) {
 	r.Lock()
 	defer r.Unlock()
 	scalingTarget = r.sharedTarget(scalingTarget)
 
+	prev := r.defaultRoute
 	r.defaultRoute = &mapping{
 		backend:       backend,
 		scalingTarget: scalingTarget,
@@ -179,6 +196,14 @@ func (r *routesImpl) SetDefaultRoute(backend string, scalingTarget ScalingTarget
 		asleepMOTD:    options.AsleepMOTD,
 		loadingMOTD:   options.LoadingMOTD,
 		proxyProtocol: options.ProxyProtocol,
+	}
+
+	if r.downScaler != nil && prev != nil && prev.scalingTarget != nil {
+		prevKey := prev.scalingTarget.ScalingKey()
+		replacedOrCleared := backend == "" || scalingTarget == nil || prevKey != scalingTarget.ScalingKey()
+		if replacedOrCleared && !r.hasRoutableRouteForScalingKeyLocked(prevKey) {
+			r.downScaler.Cancel(prev.scalingTarget)
+		}
 	}
 
 	logrus.WithFields(logrus.Fields{
@@ -198,6 +223,9 @@ func (r *routesImpl) SetDefaultRoute(backend string, scalingTarget ScalingTarget
 }
 
 func (r *routesImpl) GetDefaultRoute() (string, ScalingTarget, WakerFunc, SleeperFunc) {
+	r.RLock()
+	defer r.RUnlock()
+
 	if r.defaultRoute == nil {
 		return "", nil, nil, nil
 	}
@@ -210,6 +238,13 @@ func (r *routesImpl) RemoveDefaultRoute() {
 
 	if r.defaultRoute == nil {
 		return
+	}
+
+	target := r.defaultRoute.scalingTarget
+	r.defaultRoute = nil
+
+	if r.downScaler != nil && target != nil && !r.hasRoutableRouteForScalingKeyLocked(target.ScalingKey()) {
+		r.downScaler.Cancel(target)
 	}
 
 	for _, listener := range r.routesListeners {
@@ -430,10 +465,12 @@ func (r *routesImpl) RemoveMapping(serverAddress string) bool {
 
 	serverAddress = strings.ToLower(serverAddress)
 	if m, ok := r.mappings[serverAddress]; ok {
-		if r.downScaler != nil {
+		delete(r.mappings, serverAddress)
+
+		if r.downScaler != nil && m.scalingTarget != nil &&
+			!r.hasRoutableRouteForScalingKeyLocked(m.scalingTarget.ScalingKey()) {
 			r.downScaler.Cancel(m.scalingTarget)
 		}
-		delete(r.mappings, serverAddress)
 
 		for _, listener := range r.routesListeners {
 			listener.OnRouteRemoved(serverAddress)
@@ -548,7 +585,8 @@ func (r *routesImpl) UpdateMapping(serverAddress string, backend string, scaling
 
 	if r.downScaler != nil && scalingTarget != nil {
 		// Cancel the timer when the backend disappears (container stopped externally).
-		if backend == "" || scalingTarget.ScaleDownPolicy().pendingDiscovery {
+		if scalingTarget.ScaleDownPolicy().pendingDiscovery ||
+			(backend == "" && !r.hasRoutableRouteForScalingKeyLocked(scalingTarget.ScalingKey())) {
 			r.downScaler.Cancel(scalingTarget)
 			// start timer on a backend transition from down/waking to ready
 		} else if hasPrevious && (prev.backend == "" || previousPendingDiscovery) && !scalingTarget.IsScaling() {
