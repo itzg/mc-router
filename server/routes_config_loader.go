@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -25,9 +27,17 @@ func NewRoutesConfigLoader(scaler *WebhookScaler,
 }
 
 type RoutesConfigLoader struct {
+	// mu serializes Load and Reload, which can race between the file
+	// watcher and a SIGHUP.
+	mu       sync.Mutex
 	fileName string
 	scaler   *WebhookScaler
 	routes   IRoutes
+	// loadedMappings holds the lower-cased mapping keys this loader
+	// registered from the config file, so a re-apply can remove the ones
+	// deleted from the file without touching routes registered from
+	// elsewhere (CLI mappings, Docker/Kubernetes discovery, the API).
+	loadedMappings map[string]struct{}
 }
 
 // RoutesConfigSchema declares the schema of the json file that can provide routes to serve
@@ -37,6 +47,8 @@ type RoutesConfigSchema struct {
 }
 
 func (r *RoutesConfigLoader) Load(routesConfigFileName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.fileName = routesConfigFileName
 
 	logrus.WithField("routesConfigFileName", r.fileName).Info("Loading routes config file")
@@ -52,13 +64,16 @@ func (r *RoutesConfigLoader) Load(routesConfigFileName string) error {
 		return errors.Wrap(readErr, "Could not load the routes config file")
 	}
 
-	r.routes.BulkRegister(r.scaler, config.Mappings)
-	waker, sleeper, scalingTarget := r.scaler.routeFuncs("", config.DefaultServer.Backend)
-	r.routes.SetDefaultRoute(config.DefaultServer.Backend, scalingTarget, RouteOptions{Waker: waker, Sleeper: sleeper, ProxyProtocol: config.DefaultServer.ProxyProtocol})
+	r.applyConfig(config)
 	return nil
 }
 
 func (r *RoutesConfigLoader) Reload() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.isEnabled() {
 		return nil
 	}
@@ -70,12 +85,31 @@ func (r *RoutesConfigLoader) Reload() error {
 	}
 
 	logrus.WithField("routesConfig", r.fileName).Info("Re-loading routes config file")
-	r.routes.Reset()
+	r.applyConfig(config)
+
+	return nil
+}
+
+// applyConfig registers the config file's mappings and default route,
+// removing mappings that a previous apply registered but the file no longer
+// contains. The watcher re-applies through Load and SIGHUP through Reload;
+// both must drop deleted mappings, and neither may reset routes that came
+// from outside the file. Caller must hold r.mu.
+func (r *RoutesConfigLoader) applyConfig(config *RoutesConfigSchema) {
+	newMappings := make(map[string]struct{}, len(config.Mappings))
+	for serverAddress := range config.Mappings {
+		newMappings[strings.ToLower(serverAddress)] = struct{}{}
+	}
+	for serverAddress := range r.loadedMappings {
+		if _, ok := newMappings[serverAddress]; !ok {
+			r.routes.RemoveMapping(serverAddress)
+		}
+	}
+	r.loadedMappings = newMappings
+
 	r.routes.BulkRegister(r.scaler, config.Mappings)
 	waker, sleeper, scalingTarget := r.scaler.routeFuncs("", config.DefaultServer.Backend)
 	r.routes.SetDefaultRoute(config.DefaultServer.Backend, scalingTarget, RouteOptions{Waker: waker, Sleeper: sleeper, ProxyProtocol: config.DefaultServer.ProxyProtocol})
-
-	return nil
 }
 
 func (r *RoutesConfigLoader) WatchForChanges(ctx context.Context) error {
