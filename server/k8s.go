@@ -274,8 +274,10 @@ func infoForSts(sts *apps.StatefulSet) string {
 
 func (w *K8sWatcher) handleDeleteStatefulSet() func(obj any) {
 	return func(obj any) {
-		statefulSet, ok := obj.(*apps.StatefulSet)
+		statefulSet, ok := unwrapTombstone(obj).(*apps.StatefulSet)
 		if !ok {
+			logrus.WithField("type", fmt.Sprintf("%T", obj)).
+				Debug("Ignoring unexpected object in StatefulSet delete event")
 			return
 		}
 		w.reconcileMu.Lock()
@@ -311,6 +313,7 @@ func (w *K8sWatcher) handleUpdate(oldObj, newObj any) {
 func (w *K8sWatcher) handleDelete(obj any) {
 	w.reconcileMu.Lock()
 	defer w.reconcileMu.Unlock()
+	obj = unwrapTombstone(obj)
 	if service, ok := obj.(*core.Service); ok {
 		delete(w.services, types.NamespacedName{Namespace: service.Namespace, Name: service.Name})
 	}
@@ -355,6 +358,18 @@ func (w *K8sWatcher) handleServiceUpdate(oldObj any, newObj any) {
 			w.routesHandler.SetDefaultRoute(newRS.containerEndpoint, newRS.scalingTarget, options)
 		}
 	}
+}
+
+// unwrapTombstone returns the last known object carried by a cache.DeletedFinalStateUnknown,
+// which informers deliver to delete handlers when a watch missed the actual deletion.
+// Any other object is returned as is.
+func unwrapTombstone(obj any) any {
+	tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
+	if !ok {
+		return obj
+	}
+	logrus.WithField("key", tombstone.Key).Debug("Unwrapping deletion tombstone")
+	return tombstone.Obj
 }
 
 // obj is expected to be a *v1.Service
