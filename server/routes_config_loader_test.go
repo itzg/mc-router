@@ -114,10 +114,12 @@ func TestLegacyRoutesConfigRoundTrip(t *testing.T) {
 
 func TestRoutesConfigWatchForChanges(t *testing.T) {
 	writeRoutes := func(t *testing.T, path string, host string) {
+		t.Helper()
 		require.NoError(t, os.WriteFile(path, []byte(`{"mappings":{"`+host+`":"backend:25565"}}`), 0600))
 	}
 	// swapData mimics how the kubelet updates a mounted ConfigMap
 	swapData := func(t *testing.T, dir string, version string, host string) {
+		t.Helper()
 		require.NoError(t, os.Mkdir(filepath.Join(dir, version), 0700))
 		writeRoutes(t, filepath.Join(dir, version, "routes.json"), host)
 		require.NoError(t, os.Symlink(version, filepath.Join(dir, "..data_tmp")))
