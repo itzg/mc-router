@@ -99,6 +99,10 @@ The maintainer is gradually moving the codebase **away from package-level global
 - **Scope helpers to their type.** Package-level functions that operate on or return a type's data should be methods on that type (or live in a nested package), not free functions in `server/`.
 - **Prefer a single config surface.** Where an `action` field can discriminate behavior (e.g. one webhook URL for both up/down), favor that over two parallel flags, matching the notifier webhook.
 
+### Metrics
+
+Implement new meters and new metrics collector types, such as OpenTelemetry (OTel), in [mc-router-stats](https://github.com/itzg/mc-router-stats), not in mc-router. It derives metrics from mc-router's [webhooks](README.md#webhook-support).
+
 ### Testing Conventions
 
 - Use `testify` for assertions and mocking

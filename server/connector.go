@@ -575,6 +575,7 @@ func connectionLogLevel(nextState mcproto.State) logrus.Level {
 func (c *Connector) cleanupBackendConnection(
 	clientAddr net.Addr,
 	serverAddress string,
+	metricsIdentity RouteMetricsIdentity,
 	playerInfo *PlayerInfo,
 	backendHostPort string,
 	scalingTarget ScalingTarget,
@@ -593,18 +594,14 @@ func (c *Connector) cleanupBackendConnection(
 		c.metrics.SetActiveConnections(atomic.AddInt32(&c.totalActiveConnections, -1))
 
 		c.activeConnections.Decrement(backendHostPort)
-		c.metrics.SetServerActiveConnections(sanitizeUTF8(serverAddress), c.activeConnections.GetCount(backendHostPort))
+		c.metrics.AddServerActiveConnections(metricsIdentity, -1)
 
 		if scalingTarget != nil {
 			c.scaleActiveConnections.Decrement(scalingTarget.ScalingKey())
 		}
 
 		if c.recordLogins && playerInfo != nil {
-			c.metrics.SetServerActivePlayerCounts(
-				sanitizeUTF8(playerInfo.Name),
-				sanitizeUTF8(playerInfo.Uuid.String()),
-				sanitizeUTF8(serverAddress),
-				0)
+			c.metrics.AddServerActivePlayers(metricsIdentity, -1)
 		}
 	}
 	logrus.
@@ -646,14 +643,14 @@ func (c *Connector) findAndConnectBackend(frontendConn net.Conn,
 	// e.g. "host.example." (SRV target) and "host.example" are the same server.
 	serverAddress = NormalizeServerAddress(serverAddress)
 
-	backendHostPort, resolvedHost, scalingTarget, waker, _, proxyOverride := c.routes.FindBackendForServerAddress(c.ctx, serverAddress)
+	backendHostPort, resolvedHost, scalingTarget, waker, _, proxyOverride, metricsIdentity := c.routes.FindBackendForServerAddress(c.ctx, serverAddress)
 	cleanupMetrics := false
 	cleanupCheckScaleDown := false
 	logLevel := connectionLogLevel(nextState)
 	heldWhileWaking := false
 
 	defer func() {
-		c.cleanupBackendConnection(clientAddr, serverAddress, playerInfo, backendHostPort, scalingTarget, cleanupMetrics, cleanupCheckScaleDown, logLevel)
+		c.cleanupBackendConnection(clientAddr, serverAddress, metricsIdentity, playerInfo, backendHostPort, scalingTarget, cleanupMetrics, cleanupCheckScaleDown, logLevel)
 	}()
 
 	if waker != nil && nextState > mcproto.StateStatus {
@@ -823,7 +820,7 @@ func (c *Connector) findAndConnectBackend(frontendConn net.Conn,
 		}
 	}
 
-	c.metrics.IncrementConnectionsBackend(sanitizeUTF8(resolvedHost))
+	c.metrics.IncrementConnectionsBackend(metricsIdentity)
 	if heldWhileWaking {
 		c.metrics.IncrementWakeHolds(wakeHoldConnected)
 	}
@@ -841,9 +838,7 @@ func (c *Connector) findAndConnectBackend(frontendConn net.Conn,
 			cleanupCheckScaleDown = true
 		}
 	}
-	c.metrics.SetServerActiveConnections(
-		sanitizeUTF8(serverAddress),
-		c.activeConnections.GetCount(backendHostPort))
+	c.metrics.AddServerActiveConnections(metricsIdentity, 1)
 
 	if c.recordLogins && playerInfo != nil {
 		logrus.
@@ -852,16 +847,8 @@ func (c *Connector) findAndConnectBackend(frontendConn net.Conn,
 			WithField("serverAddress", serverAddress).
 			Info("Player attempted to login to server")
 
-		c.metrics.SetServerActivePlayerCounts(
-			sanitizeUTF8(playerInfo.Name),
-			sanitizeUTF8(playerInfo.Uuid.String()),
-			sanitizeUTF8(serverAddress),
-			1)
-
-		c.metrics.IncrementServerLogins(
-			sanitizeUTF8(playerInfo.Name),
-			sanitizeUTF8(playerInfo.Uuid.String()),
-			sanitizeUTF8(serverAddress))
+		c.metrics.AddServerActivePlayers(metricsIdentity, 1)
+		c.metrics.IncrementServerLogins(metricsIdentity)
 	}
 
 	cleanupMetrics = true

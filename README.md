@@ -17,7 +17,7 @@ Routes Minecraft Java Edition client connections to backend servers based upon t
 - Can auto-scale (between zero and one) backend servers deployed as Kubernetes StatefulSets
 - or start and stop backend servers running as docker containers.
 - Built-in ngrok integration where mc-router acts as an agent
-- Exports/exposes metrics for various Prometheus and InfluxDB. If enabled, includes player login metrics.
+- Exports/exposes metrics for various Prometheus and InfluxDB. If enabled, includes [login metrics per server](#metrics).
 
 ## Overview
 
@@ -1000,6 +1000,24 @@ docker compose logs router
 From those logs, locate the `ngrokUrl` parameter from the "Listening" info log message, such as `tcp://8.tcp.ngrok.io:99999`.
 
 In the Minecraft client, the server address will be the part after the "tcp://" prefix, such as `8.tcp.ngrok.io:99999`.
+
+## Metrics
+
+Metrics are enabled by setting `-metrics-backend`. With `prometheus`, they are served at `/metrics` of the API, which requires `-api-binding`.
+
+In Prometheus, metrics that are reported per server are labeled with the address of the configured route, in `host` for `mc_router_backend_connections` and in `server_address` for the others. All connections that use the default route are labeled `default`, whatever address the client requested. The `route_type` label is `configured` or `default`, which tells the default route from a configured route that is named `default`.
+
+The expvar backend does not support metric labels, so its active connection and active player metrics are aggregates across all routes.
+
+With `-record-logins`, these are also reported:
+
+| Metric                           | Description                                  |
+|----------------------------------|----------------------------------------------|
+| `mc_router_server_active_player` | The number of active players per server       |
+| `mc_router_server_logins`        | The total number of player logins per server |
+
+> [!NOTE]
+> Metrics do not identify players, since each player would add a time series that is kept until restart. To track the activity of individual players, use the `connect` and `disconnect` events of the [webhook](#webhook-support), which include the player and the requested server address.
 
 ## Webhook Support
 

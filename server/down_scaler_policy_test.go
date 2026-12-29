@@ -34,8 +34,8 @@ func TestScaleDownPolicyBelongsToResource(t *testing.T) {
 			rebuilt := TestingScalingTarget("shared")
 			rebuilt.SetScaleDownPolicy(ScaleDownPolicy{delay: time.Hour})
 			routes.CreateMapping("second", "other-proxy:25565", rebuilt, RouteOptions{})
-			_, _, first, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first")
-			_, _, second, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second")
+			_, _, first, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first")
+			_, _, second, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second")
 			require.Same(t, first, second)
 			assert.Equal(t, time.Hour, second.ScaleDownPolicy().resolve(time.Minute))
 

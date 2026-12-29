@@ -29,6 +29,23 @@ type RouteOptions struct {
 	ProxyProtocol *bool
 }
 
+// The kinds of route that a connection can be attributed to in metrics
+const (
+	routeTypeConfigured = "configured"
+	routeTypeDefault    = "default"
+)
+
+// RouteMetricsIdentity identifies a route in metrics. Each distinct identity adds time series,
+// so it is only ever built from what the administrator configured.
+type RouteMetricsIdentity struct {
+	// Server is the external address of a configured route or "default" for the default route
+	Server string
+	// RouteType tells the default route from a configured route that is named "default"
+	RouteType string
+}
+
+var defaultRouteMetricsIdentity = RouteMetricsIdentity{Server: "default", RouteType: routeTypeDefault}
+
 var tcpShieldPattern = regexp.MustCompile("///.*")
 
 // RouteFinder implementations find new routes in the system that can be tracked by a RoutesHandler
@@ -75,7 +92,8 @@ type IRoutes interface {
 	// The 5th value returned is an (optional) "sleeper" function which a caller must invoke to shut down serverAddress.
 	// The 6th value is the selected route's PROXY override (nil inherits global settings),
 	// captured under the same read lock as its backend and scaling callbacks.
-	FindBackendForServerAddress(ctx context.Context, serverAddress string) (string, string, ScalingTarget, WakerFunc, SleeperFunc, *bool)
+	// The 7th value identifies the selected route in metrics, captured under that same lock.
+	FindBackendForServerAddress(ctx context.Context, serverAddress string) (string, string, ScalingTarget, WakerFunc, SleeperFunc, *bool, RouteMetricsIdentity)
 	HasRoute(serverAddress string) bool
 	GetSleeper(scalingTarget ScalingTarget) SleeperFunc
 	GetMappings() map[string]RouteConfig
@@ -383,7 +401,7 @@ func NormalizeServerAddress(serverAddress string) string {
 		strings.TrimSuffix(serverAddress, "."))
 }
 
-func (r *routesImpl) FindBackendForServerAddress(_ context.Context, serverAddress string) (string, string, ScalingTarget, WakerFunc, SleeperFunc, *bool) {
+func (r *routesImpl) FindBackendForServerAddress(_ context.Context, serverAddress string) (string, string, ScalingTarget, WakerFunc, SleeperFunc, *bool, RouteMetricsIdentity) {
 	r.RLock()
 	defer r.RUnlock()
 
@@ -395,13 +413,15 @@ func (r *routesImpl) FindBackendForServerAddress(_ context.Context, serverAddres
 
 	if r.mappings != nil {
 		if mapping, exists := r.mappings[serverAddress]; exists {
-			return mapping.backend, serverAddress, mapping.scalingTarget, mapping.waker, mapping.sleeper, mapping.proxyProtocol
+			return mapping.backend, serverAddress, mapping.scalingTarget, mapping.waker, mapping.sleeper, mapping.proxyProtocol,
+				RouteMetricsIdentity{Server: sanitizeUTF8(serverAddress), RouteType: routeTypeConfigured}
 		}
 	}
 	if r.defaultRoute != nil {
-		return r.defaultRoute.backend, serverAddress, r.defaultRoute.scalingTarget, r.defaultRoute.waker, r.defaultRoute.sleeper, r.defaultRoute.proxyProtocol
+		return r.defaultRoute.backend, serverAddress, r.defaultRoute.scalingTarget, r.defaultRoute.waker, r.defaultRoute.sleeper, r.defaultRoute.proxyProtocol,
+			defaultRouteMetricsIdentity
 	}
-	return "", serverAddress, nil, nil, nil, nil
+	return "", serverAddress, nil, nil, nil, nil, RouteMetricsIdentity{}
 }
 
 // normalizeServerAddress applies the same hostname rules to all route lookups.

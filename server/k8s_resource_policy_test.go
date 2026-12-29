@@ -48,7 +48,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 				watcher.handleAddStatefulSet()(sts)
 			}
 			watcher.handleAdd(service)
-			_, _, target, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
+			_, _, target, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
 			require.NotNil(t, target)
 			if !tt.stsFirst {
 				assert.True(t, target.ScaleDownPolicy().pendingDiscovery)
@@ -60,7 +60,7 @@ func TestKubernetesResourcePolicyDiscoveryOrder(t *testing.T) {
 			if !tt.stsFirst {
 				watcher.handleAddStatefulSet()(sts)
 			}
-			_, _, alias, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
+			_, _, alias, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
 			require.Same(t, target, alias)
 			assert.Equal(t, 2*time.Hour, target.ScaleDownPolicy().resolve(time.Minute))
 			original := ds.timers[target.ScalingKey()]
@@ -129,8 +129,8 @@ func TestKubernetesResourcePolicyReassociation(t *testing.T) {
 	sts := statefulSetIn("games", "server", "first")
 	sts.Annotations = map[string]string{AnnotationAutoScaleDownAfter: "2h"}
 	watcher.handleAddStatefulSet()(sts)
-	_, _, first, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
-	_, _, second, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
+	_, _, first, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "first.example.com")
+	_, _, second, _, _, _, _ := routes.FindBackendForServerAddress(t.Context(), "second.example.com")
 	require.NotNil(t, first)
 	require.NotNil(t, second)
 	assert.False(t, first.ScaleDownPolicy().pendingDiscovery)

@@ -160,7 +160,7 @@ func TestDockerDiscoveryScaleDownDelay(t *testing.T) {
 					if defaultRoute {
 						host = "unmatched.example.com"
 					}
-					_, _, target, _, sleeper, _ := routes.FindBackendForServerAddress(t.Context(), host)
+					_, _, target, _, sleeper, _, _ := routes.FindBackendForServerAddress(t.Context(), host)
 					require.NotNil(t, sleeper)
 					want := 10 * time.Minute
 					if step.want != nil {
@@ -237,7 +237,7 @@ func TestSwarmDiscoveryScaleDownDelay(t *testing.T) {
 					if defaultRoute {
 						host = "unmatched.example.com"
 					}
-					_, _, target, _, sleeper, _ := routes.FindBackendForServerAddress(t.Context(), host)
+					_, _, target, _, sleeper, _, _ := routes.FindBackendForServerAddress(t.Context(), host)
 					require.NotNil(t, sleeper)
 					want := 10 * time.Minute
 					if step.want != nil {
@@ -298,7 +298,7 @@ func TestKubernetesDiscoveryScaleDownDelay(t *testing.T) {
 					if defaultRoute {
 						host = "unmatched.example.com"
 					}
-					_, _, target, _, sleeper, _ := routes.FindBackendForServerAddress(t.Context(), host)
+					_, _, target, _, sleeper, _, _ := routes.FindBackendForServerAddress(t.Context(), host)
 					require.NotNil(t, sleeper)
 					want := 10 * time.Minute
 					if step.want != nil {

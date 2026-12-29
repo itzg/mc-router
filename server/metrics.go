@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-kit/kit/metrics"
@@ -70,15 +71,17 @@ func (b expvarMetricsBuilder) Start(ctx context.Context) error {
 	return nil
 }
 
+// ConnectorMetrics reports the activity of the connector. Every distinct label value adds a time
+// series that is kept until restart, so values provided by clients must never be passed as one.
 type ConnectorMetrics interface {
 	IncrementErrors(errorType string)
 	AddBytesTransmitted(amount int64)
 	IncrementConnectionsFrontend()
-	IncrementConnectionsBackend(host string)
+	IncrementConnectionsBackend(route RouteMetricsIdentity)
 	SetActiveConnections(count int32)
-	SetServerActivePlayerCounts(playerName string, playerUuid string, serverAddress string, count int)
-	IncrementServerLogins(playerName string, playerUuid string, serverAddress string)
-	SetServerActiveConnections(serverAddress string, value int)
+	AddServerActivePlayers(route RouteMetricsIdentity, delta int)
+	IncrementServerLogins(route RouteMetricsIdentity)
+	AddServerActiveConnections(route RouteMetricsIdentity, delta int)
 	SetRateLimitAvailable(value int64)
 	// IncrementWakeHolds counts a login held while its backend wakes up reaching the given
 	// event, which is one of the wakeHold constants
@@ -112,15 +115,53 @@ func buildWakeHoldCounters(newCounter counterCreator) map[string]metrics.Counter
 	return counters
 }
 
+// routeGauge publishes absolute values because InfluxDB gauges forget their value after every
+// write. Backends without label support can publish the aggregate across routes instead.
+type routeGauge struct {
+	mu        sync.Mutex
+	gauge     metrics.Gauge
+	counts    map[RouteMetricsIdentity]int
+	total     int
+	aggregate bool
+}
+
+func newRouteGauge(gauge metrics.Gauge) *routeGauge {
+	return &routeGauge{gauge: gauge, counts: make(map[RouteMetricsIdentity]int)}
+}
+
+func newAggregateRouteGauge(gauge metrics.Gauge) *routeGauge {
+	return &routeGauge{gauge: gauge, aggregate: true}
+}
+
+func (g *routeGauge) Add(route RouteMetricsIdentity, delta int) {
+	// also held while publishing, so that values are published in the order they were counted
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.aggregate {
+		g.total += delta
+		g.gauge.Set(float64(g.total))
+		return
+	}
+
+	count := g.counts[route] + delta
+	if count == 0 {
+		delete(g.counts, route)
+	} else {
+		g.counts[route] = count
+	}
+	g.gauge.With("server_address", route.Server, "route_type", route.RouteType).Set(float64(count))
+}
+
 type goKitConnectorMetrics struct {
 	errorsCounter           metrics.Counter
 	bytesTransmitted        metrics.Counter
 	connectionsFrontend     metrics.Counter
 	connectionsBackend      metrics.Counter
 	activeConnections       metrics.Gauge
-	serverActivePlayer      metrics.Gauge
+	serverActivePlayer      *routeGauge
 	serverLogins            metrics.Counter
-	serverActiveConnections metrics.Gauge
+	serverActiveConnections *routeGauge
 	rateLimitAvailable      metrics.Gauge
 	wakeHolds               map[string]metrics.Counter
 }
@@ -137,32 +178,28 @@ func (cm *goKitConnectorMetrics) IncrementConnectionsFrontend() {
 	cm.connectionsFrontend.Add(1)
 }
 
-// IncrementConnectionsBackend increments the counter for backend connections for the given host, which must be sanitized
-func (cm *goKitConnectorMetrics) IncrementConnectionsBackend(host string) {
-	cm.connectionsBackend.With("host", host).Add(1)
+// IncrementConnectionsBackend increments the counter of backend connections for the given route
+func (cm *goKitConnectorMetrics) IncrementConnectionsBackend(route RouteMetricsIdentity) {
+	cm.connectionsBackend.With("host", route.Server, "route_type", route.RouteType).Add(1)
 }
 
 func (cm *goKitConnectorMetrics) SetActiveConnections(count int32) {
 	cm.activeConnections.Set(float64(count))
 }
 
-// SetServerActivePlayerCounts sets the count of active players for the given player and server, all of which must be sanitized
-func (cm *goKitConnectorMetrics) SetServerActivePlayerCounts(playerName string, playerUuid string, serverAddress string, count int) {
-	cm.serverActivePlayer.
-		With("player_name", playerName).
-		With("player_uuid", playerUuid).
-		With("server_address", serverAddress).
-		Set(float64(count))
+// AddServerActivePlayers adjusts the count of active players for the given route
+func (cm *goKitConnectorMetrics) AddServerActivePlayers(route RouteMetricsIdentity, delta int) {
+	cm.serverActivePlayer.Add(route, delta)
 }
 
-// IncrementServerLogins increments the count of server logins for the given player and server, all of which must be sanitized
-func (cm *goKitConnectorMetrics) IncrementServerLogins(playerName string, playerUuid string, serverAddress string) {
-	cm.serverLogins.With("player_name", playerName).With("player_uuid", playerUuid).With("server_address", serverAddress).Add(1)
+// IncrementServerLogins increments the count of player logins for the given route
+func (cm *goKitConnectorMetrics) IncrementServerLogins(route RouteMetricsIdentity) {
+	cm.serverLogins.With("server_address", route.Server, "route_type", route.RouteType).Add(1)
 }
 
-// SetServerActiveConnections sets the count of active connections for the given server, which must be sanitized
-func (cm *goKitConnectorMetrics) SetServerActiveConnections(serverAddress string, value int) {
-	cm.serverActiveConnections.With("server_address", serverAddress).Set(float64(value))
+// AddServerActiveConnections adjusts the count of active connections for the given route
+func (cm *goKitConnectorMetrics) AddServerActiveConnections(route RouteMetricsIdentity, delta int) {
+	cm.serverActiveConnections.Add(route, delta)
 }
 
 func (cm *goKitConnectorMetrics) SetRateLimitAvailable(value int64) {
@@ -183,9 +220,9 @@ func (b expvarMetricsBuilder) BuildConnectorMetrics() ConnectorMetrics {
 		connectionsFrontend:     c,
 		connectionsBackend:      c,
 		activeConnections:       expvarMetrics.NewGauge("active_connections"),
-		serverActivePlayer:      expvarMetrics.NewGauge("server_active_player"),
+		serverActivePlayer:      newAggregateRouteGauge(expvarMetrics.NewGauge("server_active_player")),
 		serverLogins:            expvarMetrics.NewCounter("server_logins"),
-		serverActiveConnections: expvarMetrics.NewGauge("server_active_connections"),
+		serverActiveConnections: newAggregateRouteGauge(expvarMetrics.NewGauge("server_active_connections")),
 		rateLimitAvailable:      expvarMetrics.NewGauge("rate_limit_available"),
 		wakeHolds: buildWakeHoldCounters(func(_ string, name string) metrics.Counter {
 			return expvarMetrics.NewCounter(name)
@@ -208,9 +245,9 @@ func (b discardMetricsBuilder) BuildConnectorMetrics() ConnectorMetrics {
 		connectionsFrontend:     discardMetrics.NewCounter(),
 		connectionsBackend:      discardMetrics.NewCounter(),
 		activeConnections:       discardMetrics.NewGauge(),
-		serverActivePlayer:      discardMetrics.NewGauge(),
+		serverActivePlayer:      newRouteGauge(discardMetrics.NewGauge()),
 		serverLogins:            discardMetrics.NewCounter(),
-		serverActiveConnections: discardMetrics.NewGauge(),
+		serverActiveConnections: newRouteGauge(discardMetrics.NewGauge()),
 		rateLimitAvailable:      discardMetrics.NewGauge(),
 		wakeHolds: buildWakeHoldCounters(func(string, string) metrics.Counter {
 			return discardMetrics.NewCounter()
@@ -269,9 +306,9 @@ func (b *influxMetricsBuilder) BuildConnectorMetrics() ConnectorMetrics {
 		connectionsFrontend:     c.With("side", "frontend"),
 		connectionsBackend:      c.With("side", "backend"),
 		activeConnections:       influxClient.NewGauge("mc_router_connections_active"),
-		serverActivePlayer:      influxClient.NewGauge("mc_router_server_player_active"),
+		serverActivePlayer:      newRouteGauge(influxClient.NewGauge("mc_router_server_player_active")),
 		serverLogins:            influxClient.NewCounter("mc_router_server_logins"),
-		serverActiveConnections: influxClient.NewGauge("mc_router_server_active_connections"),
+		serverActiveConnections: newRouteGauge(influxClient.NewGauge("mc_router_server_active_connections")),
 		rateLimitAvailable:      influxClient.NewGauge("mc_router_rate_limit_available"),
 		wakeHolds: buildWakeHoldCounters(func(_ string, name string) metrics.Counter {
 			return influxClient.NewCounter("mc_router_" + name)
@@ -316,27 +353,27 @@ func (b prometheusMetricsBuilder) BuildConnectorMetrics() ConnectorMetrics {
 			Name:        "connections",
 			Help:        "The total number of backend connections",
 			ConstLabels: prometheus.Labels{"side": "backend"},
-		}, []string{"host"})),
+		}, []string{"host", "route_type"})),
 		activeConnections: prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "mc_router",
 			Name:      "active_connections",
 			Help:      "The number of active connections",
 		}, nil)),
-		serverActivePlayer: prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
+		serverActivePlayer: newRouteGauge(prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "mc_router",
 			Name:      "server_active_player",
-			Help:      "Player is active on server",
-		}, []string{"player_name", "player_uuid", "server_address"})),
+			Help:      "The number of active players per server",
+		}, []string{"server_address", "route_type"}))),
 		serverLogins: prometheusMetrics.NewCounter(promauto.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "mc_router",
 			Name:      "server_logins",
-			Help:      "The total number of player logins",
-		}, []string{"player_name", "player_uuid", "server_address"})),
-		serverActiveConnections: prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
+			Help:      "The total number of player logins per server",
+		}, []string{"server_address", "route_type"})),
+		serverActiveConnections: newRouteGauge(prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "mc_router",
 			Name:      "server_active_connections",
 			Help:      "The number of active connections per server",
-		}, []string{"server_address"})),
+		}, []string{"server_address", "route_type"}))),
 		rateLimitAvailable: prometheusMetrics.NewGauge(promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "mc_router",
 			Name:      "rate_limit_available",
