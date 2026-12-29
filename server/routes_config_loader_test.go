@@ -111,3 +111,85 @@ func TestLegacyRoutesConfigRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestRoutesConfigWatchForChanges(t *testing.T) {
+	writeRoutes := func(t *testing.T, path string, host string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(`{"mappings":{"`+host+`":"backend:25565"}}`), 0600))
+	}
+	// swapData mimics how the kubelet updates a mounted ConfigMap
+	swapData := func(t *testing.T, dir string, version string, host string) {
+		t.Helper()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, version), 0700))
+		writeRoutes(t, filepath.Join(dir, version, "routes.json"), host)
+		require.NoError(t, os.Symlink(version, filepath.Join(dir, "..data_tmp")))
+		require.NoError(t, os.Rename(filepath.Join(dir, "..data_tmp"), filepath.Join(dir, "..data")))
+	}
+
+	tests := []struct {
+		name string
+		// setup optionally creates the routes config file in dir when it isn't a regular file
+		setup  func(t *testing.T, dir string, host string)
+		update func(t *testing.T, dir string, host string)
+	}{
+		{
+			name: "written in place",
+			update: func(t *testing.T, dir string, host string) {
+				writeRoutes(t, filepath.Join(dir, "routes.json"), host)
+			},
+		},
+		{
+			name: "replaced by rename",
+			update: func(t *testing.T, dir string, host string) {
+				writeRoutes(t, filepath.Join(dir, "routes.json.tmp"), host)
+				require.NoError(t, os.Rename(filepath.Join(dir, "routes.json.tmp"), filepath.Join(dir, "routes.json")))
+			},
+		},
+		{
+			name: "symlink target written in place",
+			setup: func(t *testing.T, dir string, host string) {
+				require.NoError(t, os.Mkdir(filepath.Join(dir, "target"), 0700))
+				writeRoutes(t, filepath.Join(dir, "target", "routes.json"), host)
+				require.NoError(t, os.Symlink(filepath.Join("target", "routes.json"), filepath.Join(dir, "routes.json")))
+			},
+			update: func(t *testing.T, dir string, host string) {
+				writeRoutes(t, filepath.Join(dir, "target", "routes.json"), host)
+			},
+		},
+		{
+			name: "mounted ConfigMap updated",
+			setup: func(t *testing.T, dir string, host string) {
+				swapData(t, dir, "..initial", host)
+				require.NoError(t, os.Symlink(filepath.Join("..data", "routes.json"), filepath.Join(dir, "routes.json")))
+			},
+			update: func(t *testing.T, dir string, host string) {
+				swapData(t, dir, ".."+host, host)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "routes.json")
+			if tt.setup != nil {
+				tt.setup(t, dir, "initial.example.com")
+			} else {
+				writeRoutes(t, path, "initial.example.com")
+			}
+
+			routes := NewRoutes(t.Context())
+			loader := NewRoutesConfigLoader(nil, routes)
+			loader.rereadDebounce = 50 * time.Millisecond
+			require.NoError(t, loader.Load(path))
+			require.NoError(t, loader.WatchForChanges(t.Context()))
+
+			// The second update ensures the file is still watched after the first one
+			for _, host := range []string{"first.example.com", "second.example.com"} {
+				tt.update(t, dir, host)
+				require.Eventually(t, func() bool {
+					return routes.HasRoute(host)
+				}, 2*time.Second, 10*time.Millisecond, "%s was not loaded", host)
+			}
+		})
+	}
+}
