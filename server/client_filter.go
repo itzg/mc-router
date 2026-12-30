@@ -1,9 +1,11 @@
 package server
 
 import (
-	"github.com/pkg/errors"
 	"net/netip"
 	"strings"
+	"sync/atomic"
+
+	"github.com/pkg/errors"
 )
 
 type addrMatcher struct {
@@ -68,20 +70,39 @@ func (a *addrMatcher) Empty() bool {
 	return a == nil || (len(a.addrs) == 0 && len(a.prefixes) == 0)
 }
 
-// ClientFilter performs allow/deny filtering of client IP addresses
-type ClientFilter struct {
+type clientFilterRules struct {
 	allow *addrMatcher
 	deny  *addrMatcher
 }
 
+// ClientFilter performs allow/deny filtering of client IP addresses
+type ClientFilter struct {
+	rules atomic.Pointer[clientFilterRules]
+}
+
 func NewClientFilterAllowAll() *ClientFilter {
-	return &ClientFilter{}
+	filter := &ClientFilter{}
+	filter.rules.Store(&clientFilterRules{
+		allow: &addrMatcher{},
+		deny:  &addrMatcher{},
+	})
+	return filter
 }
 
 // NewClientFilter provides a mechanism to evaluate client IP addresses and determine if
 // they should be allowed access or not.
 // The allows and denies can each or both be nil or netip.ParseAddr allowed values.
 func NewClientFilter(allows []string, denies []string) (*ClientFilter, error) {
+	rules, err := newClientFilterRules(allows, denies)
+	if err != nil {
+		return nil, err
+	}
+	filter := &ClientFilter{}
+	filter.rules.Store(rules)
+	return filter, nil
+}
+
+func newClientFilterRules(allows []string, denies []string) (*clientFilterRules, error) {
 	allow, err := newAddrMatcher(allows)
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid allow filter")
@@ -90,21 +111,36 @@ func NewClientFilter(allows []string, denies []string) (*ClientFilter, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid deny filter")
 	}
-	return &ClientFilter{
+	return &clientFilterRules{
 		allow: allow,
 		deny:  deny,
 	}, nil
 }
 
+// Update replaces the filter rules atomically. Invalid input leaves the
+// existing rules in place.
+func (f *ClientFilter) Update(allows []string, denies []string) error {
+	rules, err := newClientFilterRules(allows, denies)
+	if err != nil {
+		return err
+	}
+	f.rules.Store(rules)
+	return nil
+}
+
 // Allow determines if this filter allows the given address
 // where addrStr is a netip.ParseAddr allowed address
 func (f *ClientFilter) Allow(addrPort netip.AddrPort) bool {
-	if !f.allow.Empty() {
-		matched := f.allow.Match(addrPort.Addr())
+	rules := f.rules.Load()
+	if rules == nil {
+		return true
+	}
+	if !rules.allow.Empty() {
+		matched := rules.allow.Match(addrPort.Addr())
 		return matched
 	}
-	if !f.deny.Empty() {
-		matched := f.deny.Match(addrPort.Addr())
+	if !rules.deny.Empty() {
+		matched := rules.deny.Match(addrPort.Addr())
 		return !matched
 	}
 

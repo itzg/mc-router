@@ -110,6 +110,8 @@ flowchart LR
         A key used for authenticating with the API (env API_KEY)
   -auto-scale-allow-deny string
     	Path to config for server allowlists and denylists. If a global/server entry is specified, only players allowed to connect to the server will be able to trigger a scale up when -auto-scale-up is enabled or cancel active down scalers when -auto-scale-down is enabled (env AUTO_SCALE_ALLOW_DENY)
+  -auto-scale-allow-deny-watch
+        Watch for changes to the allow/deny config file (env AUTO_SCALE_ALLOW_DENY_WATCH)
   -auto-scale-asleep-motd string
     	MOTD to display when auto-scaled down servers are accessed; if empty, no status will be served (env AUTO_SCALE_ASLEEP_MOTD)
   -auto-scale-down
@@ -136,6 +138,10 @@ flowchart LR
     	Maximum time to wait for the backend to become reachable after a scale-up webhook (env AUTO_SCALE_WEBHOOK_WAKE_TIMEOUT) (default 1m0s)
   -backend-dial-timeout duration
     	Timeout for establishing the TCP connection to a backend. Bounds how long a dial to a scaled-to-zero server's Service (no endpoints) waits before the auto-scale asleep MOTD / scale-up fallback is served; operators with fast on-cluster backends can lower it so that fallback fires sooner (env BACKEND_DIAL_TIMEOUT) (default 2s)
+  -clients-allow-deny string
+        Path to config for client IP allowlists and denylists, either JSON or a newline-delimited denied address list (env CLIENTS_ALLOW_DENY)
+  -clients-allow-deny-watch
+        Watch for changes to the client IP allow/deny config file (env CLIENTS_ALLOW_DENY_WATCH)
   -clients-to-allow value
     	Zero or more client IP addresses or CIDRs to allow. Takes precedence over deny. (env CLIENTS_TO_ALLOW)
   -clients-to-deny value
@@ -298,9 +304,9 @@ If mc-router has only an IPv6 address, IPv4 clients can reach it through a NAT64
 The prefix length must match the translator's configuration, because the length sets where the IPv4 address sits in the IPv6 address. mc-router accepts the lengths that [RFC 6052](https://www.rfc-editor.org/rfc/rfc6052) defines: /32, /40, /48, /56, /64, and /96.
 
 > [!IMPORTANT]
-> List only prefixes that route exclusively to your translator. A host that connects from an address in a listed prefix can claim any IPv4 address, and so can bypass `-clients-to-deny` and IP bans on the backend.
+> List only prefixes that route exclusively to your translator. A host that connects from an address in a listed prefix can claim any IPv4 address, and so can bypass `-clients-to-deny`, the client allow/deny config file, and IP bans on the backend.
 
-mc-router uses the recovered address for `-clients-to-allow`, `-clients-to-deny`, logs, and webhooks. Native IPv6 clients are unaffected. `-trusted-proxies` still matches the IPv6 address of the connection, so list the IPv6 address of a proxy that connects through the translator.
+mc-router uses the recovered address for `-clients-to-allow`, `-clients-to-deny`, the `-clients-allow-deny` config file, logs, and webhooks. Native IPv6 clients are unaffected. `-trusted-proxies` still matches the IPv6 address of the connection, so list the IPv6 address of a proxy that connects through the translator.
 
 To send the recovered address to the backend, use `-use-proxy-protocol`. The recovered address becomes the source address of the PROXY header, so IP bans and allow lists work on the backend. A PROXY header uses one address family for both addresses, so mc-router sends the destination as `0.0.0.0` with the original port. For example, the client `[64:ff9b::c000:221]:54321` reaches the backend with source `192.0.2.33:54321` and destination `0.0.0.0:25565`.
 
@@ -559,14 +565,37 @@ The following shows a JSON file for routes config, where `default-server` can al
 
 Both `mappings` entries and `default-server` accept a backend string or an object with per-route settings. Objects require a nonempty `backend` and reject unknown fields. Use the file spelling `proxy-protocol`, rather than the API spelling `proxyProtocol`. A string or an omitted/null override inherits the global PROXY behavior. See [Per-route overrides](#per-route-overrides) for examples and dynamic-mode behavior.
 
-Sending a SIGHUP signal will cause mc-router to reload the routes config from disk. The file can also be watched for changes by setting `-routes-config-watch` or the env variable `ROUTES_CONFIG_WATCH` to "true".
+Sending a SIGHUP signal will cause mc-router to reload the routes config and any configured allow/deny config files from disk. This file can also be watched for changes by setting `-routes-config-watch` or the env variable `ROUTES_CONFIG_WATCH` to "true".
 
 When a global [webhook auto scaler](#webhook-auto-scale) is configured, it is attached to every route loaded from this file; the requested server address is sent in each scale request so the receiver can tell the routes apart.
+
+## Client IP Allow/Deny List
+
+Client connections can be allowed or denied by IP address or CIDR using `-clients-to-allow` and `-clients-to-deny`, or from a config file passed with `-clients-allow-deny` (`CLIENTS_ALLOW_DENY`). Entries from the file are combined with entries from the flags. Allow entries take precedence over deny entries, so if any allow entry is configured from either source, only matching clients are allowed.
+
+The file can be JSON using the same `allowlist` and `denylist` property names as the player allow/deny list (`allow` and `deny` are accepted as aliases):
+
+```json
+{
+  "allowlist": ["10.0.0.0/8"],
+  "denylist": ["203.0.113.5", "2001:db8::/32"]
+}
+```
+
+Alternatively, the file can be a newline-delimited list of addresses or CIDRs to deny. Blank lines and lines starting with `#` are ignored, making it convenient to update from tools such as fail2ban:
+
+```text
+# fail2ban
+203.0.113.5
+198.51.100.0/24
+```
+
+Set `-clients-allow-deny-watch` (`CLIENTS_ALLOW_DENY_WATCH`) to watch the file and apply changes without a restart, including when the file is replaced or updated through a Kubernetes ConfigMap. The file may be absent at startup and will be loaded once created. Send SIGHUP to reload the file manually, or restart the router. Reloads are debounced, and invalid entries leave the previous rules in place. For the JSON format, see the [json schema](docs/client-allow-deny-list.schema.json).
 
 ## Auto Scale Allow/Deny List
 
 The allow/deny list configuration allows limiting which players can scale up servers when using the `-auto-scale-up` option (`AUTO_SCALE_UP` env variable) and which players can cancel an active down scaler when using the `-auto-scale-down` option (`AUTO_SCALE_DOWN` env variable). Global allow/deny lists can be configured that apply to all backend servers, but server-specific lists can be added as well. There are a few important things to note about the configuration:
-- The `mc-router` process will not automatically pick up changes to the config. If updates to the config are made, the router must be restarted.
+- Set `-auto-scale-allow-deny-watch` (`AUTO_SCALE_ALLOW_DENY_WATCH`) to watch the config file and apply changes without a restart, including when the file is replaced or updated through a Kubernetes ConfigMap. Send SIGHUP to reload it manually. Invalid updates leave the previous rules in place, and a non-watched config file requires a restart or SIGHUP to pick up changes.
 - Allowlists always take priority over denylists. This means if a player is included in a sever-specific allowlist and the global denylist, the player will still be considered allowed on that server. If a player is listed in both a global allowlist and denylist, the denylist entry will be ignored.
 - Player entries only require a `uuid` or `name`. Both will be checked if specified, but otherwise a `uuid` will take priority over a `name`.
 

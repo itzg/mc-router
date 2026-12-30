@@ -1,0 +1,39 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/itzg/mc-router/docs/client-allow-deny-list.schema.json",
+	"title": "Client IP allow/deny list",
+	"description": "Client IP address and CIDR allow/deny list",
+	"type": "object",
+	"$defs": {
+		"address": {
+			"description": "IP address or CIDR prefix, such as 203.0.113.5 or 2001:db8::/32",
+			"type": "string"
+		},
+		"addressList": {
+			"description": "List of client IP addresses or CIDR prefixes",
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/address"
+			}
+		}
+	},
+	"properties": {
+		"allowlist": {
+			"description": "List of allowed client addresses or CIDR prefixes (takes priority over denylist)",
+			"$ref": "#/$defs/addressList"
+		},
+		"denylist": {
+			"description": "List of denied client addresses or CIDR prefixes",
+			"$ref": "#/$defs/addressList"
+		},
+		"allow": {
+			"description": "Alias for allowlist",
+			"$ref": "#/$defs/addressList"
+		},
+		"deny": {
+			"description": "Alias for denylist",
+			"$ref": "#/$defs/addressList"
+		}
+	},
+	"additionalProperties": false
+}
