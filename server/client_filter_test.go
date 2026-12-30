@@ -212,3 +212,20 @@ func TestClientFilter_AllowAll(t *testing.T) {
 	f := NewClientFilterAllowAll()
 	assert.True(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
 }
+
+func TestClientFilterUpdate(t *testing.T) {
+	f := NewClientFilterAllowAll()
+	assert.True(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
+
+	assert.NoError(t, f.Update(nil, []string{"192.168.1.1"}))
+	assert.False(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
+	assert.True(t, f.Allow(netip.MustParseAddrPort("192.168.1.2:25565")))
+
+	// Invalid input leaves the previous rules in place.
+	assert.Error(t, f.Update([]string{"not-an-address"}, nil))
+	assert.False(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
+
+	assert.NoError(t, f.Update([]string{"10.0.0.0/8"}, nil))
+	assert.True(t, f.Allow(netip.MustParseAddrPort("10.1.2.3:25565")))
+	assert.False(t, f.Allow(netip.MustParseAddrPort("192.168.1.1:25565")))
+}

@@ -3,18 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"time"
-
-	"github.com/fsnotify/fsnotify"
-	"github.com/pkg/errors"
-	"github.com/sirupsen/logrus"
-
 	"io/fs"
 	"os"
-	"path/filepath"
-)
+	"time"
 
-const debounceConfigRereadDuration = time.Second * 5
+	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
+)
 
 func NewRoutesConfigLoader(scaler *WebhookScaler,
 	routes IRoutes,
@@ -86,92 +81,10 @@ func (r *RoutesConfigLoader) WatchForChanges(ctx context.Context) error {
 		return errors.New("routes config file needs to be specified first")
 	}
 
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return errors.Wrap(err, "Could not create a watcher")
-	}
-
-	configFile := filepath.Clean(r.fileName)
-	// Watching the file covers in-place writes, including those to a symlink's target or a
-	// bind-mounted file, which don't produce events in the containing directory.
-	err = watcher.Add(configFile)
-	if err != nil {
-		_ = watcher.Close()
-		return errors.Wrap(err, "Could not watch the routes config file")
-	}
-	// Watching the directory covers the file being replaced, since the watch above follows the
-	// original file rather than its path.
-	err = watcher.Add(filepath.Dir(configFile))
-	if err != nil {
-		_ = watcher.Close()
-		return errors.Wrap(err, "Could not watch the directory of the routes config file")
-	}
-	// Kubernetes updates a mounted ConfigMap by swapping a parent symlink, so there's no event for
-	// the file's own name and the resolved path needs to be compared instead.
-	resolvedFile, _ := filepath.EvalSymlinks(configFile)
-
-	go func() {
-		logrus.WithField("file", r.fileName).Info("Watching routes config file")
-
-		debounceTimerChan := make(<-chan time.Time)
-		var debounceTimer *time.Timer
-
-		//goland:noinspection GoUnhandledErrorResult
-		defer watcher.Close()
-		for {
-			select {
-
-			case event, ok := <-watcher.Events:
-				if !ok {
-					logrus.Debug("Watcher events channel closed")
-					return
-				}
-				logrus.
-					WithField("file", event.Name).
-					WithField("op", event.Op).
-					Trace("fs event received")
-
-				isConfigFile := filepath.Clean(event.Name) == configFile
-				written := isConfigFile && event.Op.Has(fsnotify.Write)
-				replaced := isConfigFile && event.Op.Has(fsnotify.Create)
-				if resolved, err := filepath.EvalSymlinks(configFile); err == nil && resolved != resolvedFile {
-					resolvedFile = resolved
-					replaced = true
-				}
-
-				if replaced {
-					// The previous watch may already be gone along with the replaced file
-					_ = watcher.Remove(configFile)
-					if err := watcher.Add(configFile); err != nil {
-						logrus.WithError(err).WithField("file", configFile).Warn("Could not watch the replaced routes config file")
-					}
-				}
-				if written || replaced {
-					if debounceTimer == nil {
-						debounceTimer = time.NewTimer(r.rereadDebounce)
-					} else {
-						debounceTimer.Reset(r.rereadDebounce)
-					}
-					debounceTimerChan = debounceTimer.C
-					logrus.WithField("delay", r.rereadDebounce).Debug("Will re-read config file after delay")
-				}
-
-			case <-debounceTimerChan:
-				readErr := r.Load(r.fileName)
-				if readErr != nil {
-					logrus.
-						WithError(readErr).
-						WithField("routesConfig", r.fileName).
-						Error("Could not re-read the routes config file")
-				}
-
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	return nil
+	watcher := newConfigFileWatcher(r.fileName, r.rereadDebounce, "routes config file", "routesConfig", func() error {
+		return r.Load(r.fileName)
+	})
+	return watcher.watch(ctx)
 }
 
 func (r *RoutesConfigLoader) SaveRoutes() {

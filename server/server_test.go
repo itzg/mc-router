@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -54,4 +57,58 @@ func TestServerReloadConfigWithoutRoutesConfig(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not stop after context cancellation")
 	}
+}
+
+func TestServerReloadConfigReloadsAllowDenyFiles(t *testing.T) {
+	dir := t.TempDir()
+	clientPath := filepath.Join(dir, "clients.txt")
+	allowDenyPath := filepath.Join(dir, "allow-deny.json")
+	require.NoError(t, os.WriteFile(clientPath, []byte("203.0.113.10\n"), 0600))
+	require.NoError(t, os.WriteFile(allowDenyPath, []byte(`{"global":{"denylist":[{"name":"BadPlayer"}]}}`), 0600))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	s, err := NewServer(ctx, &Config{
+		Port:             0,
+		ClientsAllowDeny: clientPath,
+		AutoScale:        AutoScale{AllowDeny: allowDenyPath},
+	})
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run()
+	}()
+
+	assert.False(t, s.connector.clientFilter.Allow(netip.MustParseAddrPort("203.0.113.10:25565")))
+	assert.True(t, s.connector.clientFilter.Allow(netip.MustParseAddrPort("198.51.100.20:25565")))
+	assert.False(t, s.connector.autoScaleUpAllowDenyConfig.ServerAllowsPlayer("mc.example.com", &PlayerInfo{Name: "BadPlayer"}))
+	assert.True(t, s.connector.autoScaleUpAllowDenyConfig.ServerAllowsPlayer("mc.example.com", &PlayerInfo{Name: "GoodPlayer"}))
+
+	require.NoError(t, os.WriteFile(clientPath, []byte("198.51.100.20\n"), 0600))
+	require.NoError(t, os.WriteFile(allowDenyPath, []byte(`{"global":{"denylist":[{"name":"GoodPlayer"}]}}`), 0600))
+	s.ReloadConfig()
+
+	require.Eventually(t, func() bool {
+		return !s.connector.clientFilter.Allow(netip.MustParseAddrPort("198.51.100.20:25565")) &&
+			s.connector.clientFilter.Allow(netip.MustParseAddrPort("203.0.113.10:25565")) &&
+			!s.connector.autoScaleUpAllowDenyConfig.ServerAllowsPlayer("mc.example.com", &PlayerInfo{Name: "GoodPlayer"}) &&
+			s.connector.autoScaleUpAllowDenyConfig.ServerAllowsPlayer("mc.example.com", &PlayerInfo{Name: "BadPlayer"})
+	}, 2*time.Second, 10*time.Millisecond)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop after context cancellation")
+	}
+}
+
+func TestNewServerInvalidClientAllowDenyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clients.txt")
+	require.NoError(t, os.WriteFile(path, []byte("not-an-address\n"), 0600))
+
+	_, err := NewServer(t.Context(), &Config{Port: 0, ClientsAllowDeny: path})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "client allow/deny")
 }

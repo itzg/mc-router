@@ -88,7 +88,12 @@ func (sm *ActiveConnections) GetCount(backendAddress string) int {
 	return 0
 }
 
-func NewConnector(ctx context.Context, routes IRoutes, downScaler IDownScaler, metrics ConnectorMetrics, sendProxyProto bool, recordLogins bool, autoScaleUpAllowDenyConfig *AllowDenyConfig, statusResetsDownTimer bool) *Connector {
+// AutoScaleAllowDeny checks whether a player may trigger auto-scaling.
+type AutoScaleAllowDeny interface {
+	ServerAllowsPlayer(serverAddress string, userInfo *PlayerInfo) bool
+}
+
+func NewConnector(ctx context.Context, routes IRoutes, downScaler IDownScaler, metrics ConnectorMetrics, sendProxyProto bool, recordLogins bool, autoScaleUpAllowDenyConfig AutoScaleAllowDeny, statusResetsDownTimer bool) *Connector {
 
 	return &Connector{
 		ctx:                        ctx,
@@ -146,7 +151,7 @@ type Connector struct {
 	connectionsCond            *sync.Cond
 	ngrok                      NgrokConnector
 	clientFilter               *ClientFilter
-	autoScaleUpAllowDenyConfig *AllowDenyConfig
+	autoScaleUpAllowDenyConfig AutoScaleAllowDeny
 	connectionNotifier         ConnectionNotifier
 	asleepMOTD                 string
 	loadingMOTD                string
@@ -654,7 +659,8 @@ func (c *Connector) findAndConnectBackend(frontendConn net.Conn,
 	}()
 
 	if waker != nil && nextState > mcproto.StateStatus {
-		serverAllowsPlayer := c.autoScaleUpAllowDenyConfig.ServerAllowsPlayer(serverAddress, playerInfo)
+		serverAllowsPlayer := c.autoScaleUpAllowDenyConfig == nil ||
+			c.autoScaleUpAllowDenyConfig.ServerAllowsPlayer(serverAddress, playerInfo)
 		logrus.
 			WithField("client", clientAddr).
 			WithField("server", serverAddress).

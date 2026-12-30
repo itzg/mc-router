@@ -16,6 +16,7 @@ type AutoScale struct {
 	DownAfter             time.Duration `default:"10m" usage:"Server scale down delay after there are no connections"`
 	StatusResetsDownTimer bool          `default:"false" usage:"Reset the scale down timer when status requests are proxied; by default only player login connections reset it"`
 	AllowDeny             string        `usage:"Path to config for server allowlists and denylists. If a global/server entry is specified, only players allowed to connect to the server will be able to trigger a scale up when -auto-scale-up is enabled or cancel active down scalers when -auto-scale-down is enabled"`
+	AllowDenyWatch        bool          `usage:"Watch for changes to the allow/deny config file"`
 	AsleepMOTD            string        `usage:"MOTD to display when auto-scaled down servers are accessed; if empty, no status will be served"`
 	LoadingMOTD           string        `usage:"MOTD to display while auto-scaled Docker servers are waking up; if empty, asleep status will be served"`
 	WakeKickMessage       string        `usage:"If set, a player logging in to a scaled-down or still waking server is immediately disconnected with this message while the server keeps waking up, instead of holding the login until the server is ready (the Java client gives up after about 30 seconds)"`
@@ -80,8 +81,10 @@ type Config struct {
 	Ngrok                  NgrokConfig
 	AutoScale              AutoScale
 
-	ClientsToAllow []string `usage:"Zero or more client IP addresses or CIDRs to allow. Takes precedence over deny."`
-	ClientsToDeny  []string `usage:"Zero or more client IP addresses or CIDRs to deny. Ignored if any configured to allow"`
+	ClientsToAllow        []string `usage:"Zero or more client IP addresses or CIDRs to allow. Takes precedence over deny."`
+	ClientsToDeny         []string `usage:"Zero or more client IP addresses or CIDRs to deny. Ignored if any configured to allow"`
+	ClientsAllowDeny      string   `usage:"Path to config for client IP allowlists and denylists, either JSON or a newline-delimited denied address list"`
+	ClientsAllowDenyWatch bool     `usage:"Watch for changes to the client IP allow/deny config file"`
 
 	SimplifySRV bool `default:"false" usage:"Simplify fully qualified SRV records for mapping"`
 

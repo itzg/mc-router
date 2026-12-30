@@ -12,13 +12,15 @@ import (
 )
 
 type Server struct {
-	ctx                context.Context
-	config             *Config
-	connector          *Connector
-	reloadConfigChan   chan struct{}
-	doneChan           chan struct{}
-	routesConfigLoader *RoutesConfigLoader
-	routes             IRoutes
+	ctx                   context.Context
+	config                *Config
+	connector             *Connector
+	reloadConfigChan      chan struct{}
+	doneChan              chan struct{}
+	routesConfigLoader    *RoutesConfigLoader
+	clientFilterLoader    *ClientFilterLoader
+	allowDenyConfigLoader *AllowDenyConfigLoader
+	routes                IRoutes
 }
 
 func NewServer(ctx context.Context, config *Config) (*Server, error) {
@@ -44,11 +46,16 @@ func NewServer(ctx context.Context, config *Config) (*Server, error) {
 
 	var err error
 
-	var autoScaleAllowDenyConfig *AllowDenyConfig = nil
+	var allowDenyConfigLoader *AllowDenyConfigLoader
 	if config.AutoScale.AllowDeny != "" {
-		autoScaleAllowDenyConfig, err = ParseAllowDenyConfig(config.AutoScale.AllowDeny)
-		if err != nil {
+		allowDenyConfigLoader = NewAllowDenyConfigLoader()
+		if err = allowDenyConfigLoader.Load(config.AutoScale.AllowDeny); err != nil {
 			return nil, fmt.Errorf("could not parse autoscale allow-deny-list: %w", err)
+		}
+		if config.AutoScale.AllowDenyWatch {
+			if err = allowDenyConfigLoader.WatchForChanges(ctx); err != nil {
+				return nil, fmt.Errorf("could not watch autoscale allow-deny-list: %w", err)
+			}
 		}
 	}
 
@@ -113,6 +120,10 @@ func NewServer(ctx context.Context, config *Config) (*Server, error) {
 		config.ConnectionRateLimit = 1
 	}
 
+	var autoScaleAllowDenyConfig AutoScaleAllowDeny
+	if allowDenyConfigLoader != nil {
+		autoScaleAllowDenyConfig = allowDenyConfigLoader
+	}
 	connector := NewConnector(ctx, routes, downscaler, metricsBuilder.BuildConnectorMetrics(), config.UseProxyProtocol, config.RecordLogins, autoScaleAllowDenyConfig, config.AutoScale.StatusResetsDownTimer)
 
 	connector.UseBackendDialTimeout(config.BackendDialTimeout)
@@ -127,6 +138,19 @@ func NewServer(ctx context.Context, config *Config) (*Server, error) {
 	clientFilter, err := NewClientFilter(config.ClientsToAllow, config.ClientsToDeny)
 	if err != nil {
 		return nil, fmt.Errorf("could not create client filter: %w", err)
+	}
+
+	var clientFilterLoader *ClientFilterLoader
+	if config.ClientsAllowDeny != "" {
+		clientFilterLoader = NewClientFilterLoader(clientFilter, config.ClientsToAllow, config.ClientsToDeny)
+		if err = clientFilterLoader.Load(config.ClientsAllowDeny); err != nil {
+			return nil, fmt.Errorf("could not load client allow/deny config file: %w", err)
+		}
+		if config.ClientsAllowDenyWatch {
+			if err = clientFilterLoader.WatchForChanges(ctx); err != nil {
+				return nil, fmt.Errorf("could not watch client allow/deny config file: %w", err)
+			}
+		}
 	}
 	connector.UseClientFilter(clientFilter)
 
@@ -240,18 +264,20 @@ func NewServer(ctx context.Context, config *Config) (*Server, error) {
 	}
 
 	return &Server{
-		ctx:                ctx,
-		config:             config,
-		connector:          connector,
-		routes:             routes,
-		routesConfigLoader: routesConfigLoader,
-		reloadConfigChan:   make(chan struct{}),
-		doneChan:           make(chan struct{}),
+		ctx:                   ctx,
+		config:                config,
+		connector:             connector,
+		routes:                routes,
+		routesConfigLoader:    routesConfigLoader,
+		clientFilterLoader:    clientFilterLoader,
+		allowDenyConfigLoader: allowDenyConfigLoader,
+		reloadConfigChan:      make(chan struct{}),
+		doneChan:              make(chan struct{}),
 	}, nil
 }
 
 // ReloadConfig indicates that an external request, such as a SIGHUP,
-// is requesting the routes config file to be reloaded, if enabled
+// is requesting the configured routes and allow/deny files to be reloaded, if enabled
 func (s *Server) ReloadConfig() {
 	s.reloadConfigChan <- struct{}{}
 }
@@ -290,6 +316,14 @@ func (s *Server) Run() {
 			if err := s.routesConfigLoader.Reload(); err != nil {
 				logrus.WithError(err).
 					Error("Could not re-read the routes config file")
+			}
+			if err := s.clientFilterLoader.Reload(); err != nil {
+				logrus.WithError(err).
+					Error("Could not re-read the client allow/deny config file")
+			}
+			if err := s.allowDenyConfigLoader.Reload(); err != nil {
+				logrus.WithError(err).
+					Error("Could not re-read the allow/deny config file")
 			}
 
 		case <-s.ctx.Done():
